@@ -28,8 +28,9 @@ fun firstNonBlank(vararg names: String, fallback: String = ""): String {
     return fallback
 }
 
-val prodBackendUrl = firstNonBlank("PUBLIC_BACKEND_URL", "DEFAULT_BACKEND_URL", "RENDER_EXTERNAL_URL", fallback = "")
-val devBackendUrl = firstNonBlank("DEV_BACKEND_URL", "PUBLIC_BACKEND_URL", "DEFAULT_BACKEND_URL", fallback = "http://10.0.2.2:3000")
+val defaultProductionBackendUrl = "https://makibaby-sleep-signaling.onrender.com"
+val prodBackendUrl = firstNonBlank("PUBLIC_BACKEND_URL", "DEFAULT_BACKEND_URL", "RENDER_EXTERNAL_URL", fallback = defaultProductionBackendUrl)
+val devBackendUrl = firstNonBlank("DEV_BACKEND_URL", "PUBLIC_BACKEND_URL", "DEFAULT_BACKEND_URL", fallback = defaultProductionBackendUrl)
 val castAppId = readLocalOrEnvProp("CAST_APP_ID", "")
 val appVersionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 2)
 val appVersionName = (System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "2.0.0")

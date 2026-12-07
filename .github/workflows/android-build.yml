@@ -10,7 +10,7 @@ on:
       default_backend_url:
         description: 'Optional Render backend URL (https://...)'
         required: false
-        default: ''
+        default: 'https://makibaby-sleep-signaling.onrender.com'
       cast_app_id:
         description: 'Optional Google Cast Receiver Application ID'
         required: false
@@ -45,16 +45,16 @@ jobs:
 
       - name: Build Mobile Debug APK
         env:
-          PUBLIC_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
-          DEFAULT_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
+          PUBLIC_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || 'https://makibaby-sleep-signaling.onrender.com' }}
+          DEFAULT_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || 'https://makibaby-sleep-signaling.onrender.com' }}
           CAST_APP_ID: ${{ github.event.inputs.cast_app_id || secrets.CAST_APP_ID || '' }}
           ANDROID_VERSION_CODE: ${{ github.run_number }}
         run: gradle --project-dir android-app --no-daemon --stacktrace assembleMobileDebug
 
       - name: Build Android TV Debug APK
         env:
-          PUBLIC_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
-          DEFAULT_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
+          PUBLIC_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || 'https://makibaby-sleep-signaling.onrender.com' }}
+          DEFAULT_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || 'https://makibaby-sleep-signaling.onrender.com' }}
           CAST_APP_ID: ${{ github.event.inputs.cast_app_id || secrets.CAST_APP_ID || '' }}
           ANDROID_VERSION_CODE: ${{ github.run_number }}
         run: gradle --project-dir android-app --no-daemon --stacktrace assembleTvDebug
@@ -75,8 +75,8 @@ jobs:
 
       - name: Run Android Lint (Mobile Debug)
         env:
-          PUBLIC_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
-          DEFAULT_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
+          PUBLIC_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || 'https://makibaby-sleep-signaling.onrender.com' }}
+          DEFAULT_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || 'https://makibaby-sleep-signaling.onrender.com' }}
           CAST_APP_ID: ${{ github.event.inputs.cast_app_id || secrets.CAST_APP_ID || '' }}
           ANDROID_VERSION_CODE: ${{ github.run_number }}
         run: gradle --project-dir android-app --no-daemon --stacktrace lintMobileDebug
@@ -99,8 +99,8 @@ jobs:
       - name: Build Mobile Release APK (optional)
         if: ${{ steps.keystore.outputs.path != '' || inputs.build_release == true }}
         env:
-          PUBLIC_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
-          DEFAULT_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
+          PUBLIC_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || 'https://makibaby-sleep-signaling.onrender.com' }}
+          DEFAULT_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || 'https://makibaby-sleep-signaling.onrender.com' }}
           CAST_APP_ID: ${{ github.event.inputs.cast_app_id || secrets.CAST_APP_ID || '' }}
           ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.path || '' }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
@@ -112,8 +112,8 @@ jobs:
       - name: Build Android TV Release APK (optional)
         if: ${{ steps.keystore.outputs.path != '' || inputs.build_release == true }}
         env:
-          PUBLIC_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
-          DEFAULT_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
+          PUBLIC_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || 'https://makibaby-sleep-signaling.onrender.com' }}
+          DEFAULT_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || 'https://makibaby-sleep-signaling.onrender.com' }}
           CAST_APP_ID: ${{ github.event.inputs.cast_app_id || secrets.CAST_APP_ID || '' }}
           ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.path || '' }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || '' }}

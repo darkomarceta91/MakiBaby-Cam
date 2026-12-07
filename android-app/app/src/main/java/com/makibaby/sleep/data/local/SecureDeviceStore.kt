@@ -48,16 +48,23 @@ data class MonitorSettings(
 ) {
     fun effectiveSignalingUrl(): String {
         val override = signalingUrl.trim()
-        if (override.startsWith("wss://") || override.startsWith("ws://")) return override
-        val def = BuildConfig.DEFAULT_BACKEND_URL.trim().trimEnd('/')
+        if (override.isNotBlank()) return normalizeToSignalingWsUrl(override)
+        val def = BuildConfig.DEFAULT_BACKEND_URL.trim()
         if (def.isBlank()) return ""
-        return when {
-            def.startsWith("wss://") || def.startsWith("ws://") ->
-                if (def.endsWith("/ws")) def else "$def/ws"
-            def.startsWith("https://") -> "wss://${def.removePrefix("https://")}/ws"
-            def.startsWith("http://") -> "ws://${def.removePrefix("http://")}/ws"
-            else -> "wss://$def/ws"
+        return normalizeToSignalingWsUrl(def)
+    }
+
+    private fun normalizeToSignalingWsUrl(raw: String): String {
+        val clean = raw.trim().trimEnd('/')
+        if (clean.isBlank()) return ""
+        val withWsScheme = when {
+            clean.startsWith("wss://", ignoreCase = true) -> "wss://${clean.substring(6)}"
+            clean.startsWith("ws://", ignoreCase = true) -> "ws://${clean.substring(5)}"
+            clean.startsWith("https://", ignoreCase = true) -> "wss://${clean.substring(8)}"
+            clean.startsWith("http://", ignoreCase = true) -> "ws://${clean.substring(7)}"
+            else -> "wss://$clean"
         }
+        return if (withWsScheme.endsWith("/ws")) withWsScheme else "$withWsScheme/ws"
     }
 
     fun resolveBackendBaseUrl(): String {
