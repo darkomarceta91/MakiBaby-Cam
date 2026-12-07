@@ -1,5 +1,6 @@
 package com.makibaby.sleep.ui.screens
 
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
@@ -11,8 +12,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,6 +32,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -43,7 +47,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -53,12 +59,17 @@ import com.makibaby.sleep.data.local.PairedDevice
 import com.makibaby.sleep.data.local.SecureDeviceStore
 import com.makibaby.sleep.data.remote.BackendConfigClient
 import com.makibaby.sleep.signaling.SignalingClient
-import com.makibaby.sleep.ui.theme.CalmEmerald
+import com.makibaby.sleep.ui.theme.CalmEmeraldDark
+import com.makibaby.sleep.ui.theme.DarkMutedText
+import com.makibaby.sleep.ui.theme.DeepMidnight
+import com.makibaby.sleep.ui.theme.ElevatedMidnight
+import com.makibaby.sleep.ui.theme.LightBodyText
 import com.makibaby.sleep.ui.theme.MidnightBlue
+import com.makibaby.sleep.ui.theme.MidnightBorder
 import com.makibaby.sleep.ui.theme.PureWhite
+import com.makibaby.sleep.ui.theme.SoftMidnight
 import com.makibaby.sleep.ui.theme.SoftPastelBlue
-import com.makibaby.sleep.ui.theme.SoftRoseAlert
-import com.makibaby.sleep.ui.theme.WarmBeige
+import com.makibaby.sleep.ui.theme.SoftRoseAlertDark
 import com.makibaby.sleep.util.DeviceRole
 import com.makibaby.sleep.webrtc.WebRtcConnectionRoute
 import com.makibaby.sleep.webrtc.WebRtcManager
@@ -125,7 +136,7 @@ fun TvMonitorScreen(
             deviceId = localDeviceId,
             deviceSecret = store.getOrCreateDeviceSecret(),
             isTv = true,
-            deviceName = "Android TV (${android.os.Build.MODEL})"
+            deviceName = "Android TV (${Build.MODEL})"
         )
 
         signalingClient.events.collect { msg ->
@@ -171,19 +182,38 @@ fun TvMonitorScreen(
         }
     }
 
+    val tvBackdrop = remember {
+        Brush.verticalGradient(
+            listOf(DeepMidnight, MidnightBlue, Color(0xFF0E1B3A))
+        )
+    }
+
+    val tvTextFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = LightBodyText,
+        unfocusedTextColor = LightBodyText,
+        focusedBorderColor = SoftPastelBlue,
+        unfocusedBorderColor = MidnightBorder,
+        focusedLabelColor = SoftPastelBlue,
+        unfocusedLabelColor = DarkMutedText,
+        cursorColor = SoftPastelBlue
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF090E1A))
+            .background(tvBackdrop)
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .padding(24.dp)
     ) {
         if (activeDevice == null) {
             Card(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .fillMaxWidth(0.7f),
+                    .fillMaxWidth(0.75f),
                 shape = RoundedCornerShape(28.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B))
+                colors = CardDefaults.cardColors(containerColor = SoftMidnight),
+                border = BorderStroke(1.dp, MidnightBorder)
             ) {
                 Column(
                     modifier = Modifier.padding(28.dp),
@@ -200,20 +230,22 @@ fun TvMonitorScreen(
                         Text(
                             text = "MakiBaby Sleep — TV Prikaz",
                             style = MaterialTheme.typography.headlineSmall,
-                            color = WarmBeige,
+                            color = LightBodyText,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     Text(
-                        text = revokedBanner ?: "TV prikaz služi isključivo za praćenje bebe uživo bez menjanja kamere.",
-                        color = SoftPastelBlue,
-                        style = MaterialTheme.typography.bodyLarge
+                        text = revokedBanner
+                            ?: "TV prikaz služi isključivo za praćenje bebe uživo bez menjanja kamere.",
+                        color = DarkMutedText,
+                        style = MaterialTheme.typography.bodyMedium
                     )
                     OutlinedTextField(
                         value = manualRoom,
                         onValueChange = { manualRoom = it.uppercase() },
                         label = { Text("Kod sobe (npr. MAKI-XXXXXX)") },
                         singleLine = true,
+                        colors = tvTextFieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
@@ -221,10 +253,11 @@ fun TvMonitorScreen(
                         onValueChange = { manualToken = it },
                         label = { Text("Sigurnosni ključ") },
                         singleLine = true,
+                        colors = tvTextFieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
                     pairError?.let {
-                        Text(text = it, color = SoftRoseAlert)
+                        Text(text = it, color = SoftRoseAlertDark)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         var connectFocused by remember { mutableStateOf(false) }
@@ -244,7 +277,7 @@ fun TvMonitorScreen(
                                         deviceId = localDeviceId,
                                         deviceSecret = store.getOrCreateDeviceSecret(),
                                         requestedRole = DeviceRole.PARENT_TV,
-                                        deviceName = "Android TV (${android.os.Build.MODEL})",
+                                        deviceName = "Android TV (${Build.MODEL})",
                                         isTv = true
                                     )
                                     res.onSuccess {
@@ -267,15 +300,30 @@ fun TvMonitorScreen(
                             modifier = Modifier
                                 .onFocusChanged { connectFocused = it.isFocused }
                                 .focusable(),
+                            shape = RoundedCornerShape(14.dp),
                             border = if (connectFocused) BorderStroke(3.dp, SoftPastelBlue) else null,
-                            colors = ButtonDefaults.buttonColors(containerColor = SoftPastelBlue, contentColor = MidnightBlue)
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SoftPastelBlue,
+                                contentColor = DeepMidnight
+                            )
                         ) {
                             Text("Poveži TV", fontWeight = FontWeight.Bold)
                         }
 
                         if (!isNativeTvLocked) {
-                            OutlinedButton(onClick = onExit) {
-                                Text("Nazad", color = WarmBeige)
+                            var backFocused by remember { mutableStateOf(false) }
+                            OutlinedButton(
+                                onClick = onExit,
+                                modifier = Modifier
+                                    .onFocusChanged { backFocused = it.isFocused }
+                                    .focusable(),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    if (backFocused) 3.dp else 1.dp,
+                                    if (backFocused) SoftPastelBlue else MidnightBorder
+                                )
+                            ) {
+                                Text("Nazad", color = LightBodyText)
                             }
                         }
                     }
@@ -286,7 +334,6 @@ fun TvMonitorScreen(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Top 10-foot status + D-pad controls
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -298,21 +345,21 @@ fun TvMonitorScreen(
                         Box(
                             modifier = Modifier
                                 .size(14.dp)
-                                .background(if (isLive) CalmEmerald else SoftPastelBlue, CircleShape)
+                                .background(if (isLive) CalmEmeraldDark else SoftPastelBlue, CircleShape)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
                                 text = activeDevice.deviceName,
                                 style = MaterialTheme.typography.titleLarge,
-                                color = WarmBeige,
+                                color = LightBodyText,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = (if (isLive) "Uživo iz bebina sobe" else "Povezivanje sa kamerom...") +
+                                text = (if (isLive) "Uživo iz bebine sobe" else "Povezivanje sa kamerom...") +
                                     (if (cameraBattery >= 0) " · Baterija $cameraBattery%" else ""),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = SoftPastelBlue
+                                color = DarkMutedText
                             )
                         }
                     }
@@ -325,12 +372,13 @@ fun TvMonitorScreen(
                                 modifier = Modifier
                                     .onFocusChanged { switchFocused = it.isFocused }
                                     .focusable(),
+                                shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(
                                     if (switchFocused) 3.dp else 1.dp,
-                                    if (switchFocused) SoftPastelBlue else WarmBeige.copy(alpha = 0.4f)
+                                    if (switchFocused) SoftPastelBlue else MidnightBorder
                                 )
                             ) {
-                                Text("Sledeća kamera", color = WarmBeige)
+                                Text("Sledeća kamera", color = LightBodyText)
                             }
                         }
 
@@ -340,10 +388,11 @@ fun TvMonitorScreen(
                             modifier = Modifier
                                 .onFocusChanged { muteFocused = it.isFocused }
                                 .focusable(),
-                            border = if (muteFocused) BorderStroke(3.dp, WarmBeige) else null,
+                            shape = RoundedCornerShape(14.dp),
+                            border = if (muteFocused) BorderStroke(3.dp, PureWhite) else null,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (muted) SoftRoseAlert else Color(0xFF1E293B),
-                                contentColor = PureWhite
+                                containerColor = if (muted) SoftRoseAlertDark else ElevatedMidnight,
+                                contentColor = if (muted) DeepMidnight else LightBodyText
                             )
                         ) {
                             Icon(
@@ -361,24 +410,25 @@ fun TvMonitorScreen(
                                 modifier = Modifier
                                     .onFocusChanged { exitFocused = it.isFocused }
                                     .focusable(),
+                                shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(
                                     if (exitFocused) 3.dp else 1.dp,
-                                    if (exitFocused) SoftPastelBlue else WarmBeige.copy(alpha = 0.4f)
+                                    if (exitFocused) SoftPastelBlue else MidnightBorder
                                 )
                             ) {
-                                Text("Izlaz", color = WarmBeige)
+                                Text("Izlaz", color = LightBodyText)
                             }
                         }
                     }
                 }
 
-                // 10-foot fullscreen video frame
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
                     shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color.Black)
+                    colors = CardDefaults.cardColors(containerColor = Color.Black),
+                    border = BorderStroke(1.dp, MidnightBorder)
                 ) {
                     val track = remoteTrack
                     if (track != null) {
@@ -399,7 +449,7 @@ fun TvMonitorScreen(
                     } else {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
-                                text = "Čekanje video signala iz bebina sobe...",
+                                text = "Čekanje video signala iz bebine sobe...",
                                 style = MaterialTheme.typography.titleLarge,
                                 color = SoftPastelBlue
                             )
@@ -407,14 +457,14 @@ fun TvMonitorScreen(
                     }
                 }
 
-                // Sound activity meter
                 LinearProgressIndicator(
                     progress = { soundLevel },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(8.dp),
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp)),
                     color = SoftPastelBlue,
-                    trackColor = Color(0xFF1E293B)
+                    trackColor = SoftMidnight
                 )
             }
         }

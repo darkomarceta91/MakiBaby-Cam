@@ -84,22 +84,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }
 
   return (
-    <main className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
-      <div className="mb-8">
-        <h1 className="font-display text-3xl font-bold text-[#0F172A]">Podešavanja</h1>
-        <p className="mt-1 text-sm text-[#475569]">
+    <main className="mx-auto max-w-3xl px-5 py-7 sm:px-6 sm:py-8">
+      <div className="mb-7">
+        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0B172A] dark:text-white">
+          Podešavanja
+        </h1>
+        <p className="mt-1.5 text-sm text-[#526581] dark:text-[#94AACD]">
           Prilagodite obaveštenja za zvuk, pokret i rad kamere u dečijoj sobi.
         </p>
       </div>
 
       <form onSubmit={handleSave} className="space-y-6">
-        <section className="rounded-3xl bg-white p-6 shadow-sm ring-1 ring-[#0F172A]/8 space-y-5">
-          <h2 className="font-display text-lg font-semibold text-[#0F172A]">Zvuk i pokret</h2>
+        <section className="rounded-[26px] bg-white dark:bg-[#0D172B] p-6 border border-[#DCE4F0] dark:border-[#1E2F52] shadow-[0_12px_34px_-14px_rgba(11,23,42,0.08)] space-y-5">
+          <h2 className="font-display text-lg font-semibold text-[#0B172A] dark:text-white">Zvuk i pokret</h2>
 
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
-              <p className="text-sm font-medium text-[#0F172A]">Obaveštenja za zvuk</p>
-              <p className="text-xs text-[#64748B]">
+              <p className="text-sm font-medium text-[#0B172A] dark:text-white">Obaveštenja za zvuk</p>
+              <p className="text-xs text-[#647794] dark:text-[#94AACD]">
                 Javite kada se beba probudi ili zaplače u sobi.
               </p>
             </div>
@@ -107,12 +109,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="checkbox"
               checked={draft.soundAlertsEnabled}
               onChange={(e) => setDraft({ ...draft, soundAlertsEnabled: e.target.checked })}
-              className="h-5 w-5 shrink-0 accent-[#0F172A]"
+              className="h-5 w-5 shrink-0 accent-[#285EC7]"
             />
           </div>
 
           <div>
-            <div className="flex justify-between text-xs font-medium text-[#475569] mb-1.5">
+            <div className="flex justify-between text-xs font-medium text-[#526581] dark:text-[#94AACD] mb-1.5">
               <span>Osetljivost mikrofona</span>
               <span className="font-mono tabular-nums">{draft.soundSensitivity}%</span>
             </div>
@@ -122,14 +124,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               max={95}
               value={draft.soundSensitivity}
               onChange={(e) => setDraft({ ...draft, soundSensitivity: Number(e.target.value) })}
-              className="w-full accent-[#0F172A]"
+              className="w-full accent-[#285EC7]"
             />
           </div>
 
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
-              <p className="text-sm font-medium text-[#0F172A]">Prepoznavanje plača</p>
-              <p className="text-xs text-[#64748B]">
+              <p className="text-sm font-medium text-[#0B172A] dark:text-white">Prepoznavanje plača</p>
+              <p className="text-xs text-[#647794] dark:text-[#94AACD]">
                 Lokalna analiza glasa na samom telefonu bez slanja snimaka na internet.
               </p>
             </div>
@@ -139,14 +141,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onChange={(e) =>
                 setDraft({ ...draft, localCryDetectionEnabled: e.target.checked })
               }
-              className="h-5 w-5 shrink-0 accent-[#0F172A]"
+              className="h-5 w-5 shrink-0 accent-[#285EC7]"
             />
           </div>
 
-          <div className="flex items-center justify-between gap-4 border-t border-[#0F172A]/8 pt-4">
+          <div className="flex items-center justify-between gap-4 border-t border-[#E8EEF6] dark:border-[#1C2C4A] pt-4">
             <div className="min-w-0">
-              <p className="text-sm font-medium text-[#0F172A]">Obaveštenja za pokret</p>
-              <p className="text-xs text-[#64748B]">
+              <p className="text-sm font-medium text-[#0B172A] dark:text-white">Obaveštenja za pokret</p>
+              <p className="text-xs text-[#647794] dark:text-[#94AACD]">
                 Ignoriše promene svetla u sobi kako ne bi bilo lažnih alarma.
               </p>
             </div>
@@ -154,12 +156,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="checkbox"
               checked={draft.motionAlertsEnabled}
               onChange={(e) => setDraft({ ...draft, motionAlertsEnabled: e.target.checked })}
-              className="h-5 w-5 shrink-0 accent-[#0F172A]"
+              className="h-5 w-5 shrink-0 accent-[#285EC7]"
             />
           </div>
 
           <div>
-            <div className="flex justify-between text-xs font-medium text-[#475569] mb-1.5">
+            <div className="flex justify-between text-xs font-medium text-[#526581] dark:text-[#94AACD] mb-1.5">
               <span>Osetljivost pokreta</span>
               <span className="font-mono tabular-nums">{draft.motionSensitivity}%</span>
             </div>
@@ -169,12 +171,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               max={95}
               value={draft.motionSensitivity}
               onChange={(e) => setDraft({ ...draft, motionSensitivity: Number(e.target.value) })}
-              className="w-full accent-[#0F172A]"
+              className="w-full accent-[#285EC7]"
             />
           </div>
 
           <div>
-            <div className="flex justify-between text-xs font-medium text-[#475569] mb-1.5">
+            <div className="flex justify-between text-xs font-medium text-[#526581] dark:text-[#94AACD] mb-1.5">
               <span>Minimalna pauza između obaveštenja</span>
               <span className="font-mono tabular-nums">{draft.alertCooldownSec} s</span>
             </div>
@@ -185,14 +187,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               step={5}
               value={draft.alertCooldownSec}
               onChange={(e) => setDraft({ ...draft, alertCooldownSec: Number(e.target.value) })}
-              className="w-full accent-[#0F172A]"
+              className="w-full accent-[#285EC7]"
             />
           </div>
 
-          <div className="flex items-center justify-between gap-4 border-t border-[#0F172A]/8 pt-4">
+          <div className="flex items-center justify-between gap-4 border-t border-[#E8EEF6] dark:border-[#1C2C4A] pt-4">
             <div className="min-w-0">
-              <p className="text-sm font-medium text-[#0F172A]">Zatamni ekran kamere noću</p>
-              <p className="text-xs text-[#64748B]">
+              <p className="text-sm font-medium text-[#0B172A] dark:text-white">Zatamni ekran kamere noću</p>
+              <p className="text-xs text-[#647794] dark:text-[#94AACD]">
                 Štedi bateriju i ne osvetljava sobu dok beba spava.
               </p>
             </div>
@@ -200,19 +202,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="checkbox"
               checked={draft.autoDimCameraScreen}
               onChange={(e) => setDraft({ ...draft, autoDimCameraScreen: e.target.checked })}
-              className="h-5 w-5 shrink-0 accent-[#0F172A]"
+              className="h-5 w-5 shrink-0 accent-[#285EC7]"
             />
           </div>
         </section>
 
         {rememberedRole && rememberedRole !== 'PARENT_TV' && (
-          <section className="rounded-3xl bg-white p-6 shadow-sm ring-1 ring-[#0F172A]/8 flex flex-wrap items-center justify-between gap-4">
+          <section className="rounded-[26px] bg-white dark:bg-[#0D172B] p-6 border border-[#DCE4F0] dark:border-[#1E2F52] shadow-sm flex flex-wrap items-center justify-between gap-4">
             <div className="min-w-0">
-              <p className="text-sm font-semibold text-[#0F172A]">
+              <p className="text-sm font-semibold text-[#0B172A] dark:text-white">
                 Uloga ovog telefona:{' '}
                 {rememberedRole === 'CAMERA' ? 'Kamera u sobi' : 'Roditeljski telefon'}
               </p>
-              <p className="text-xs text-[#64748B]">
+              <p className="text-xs text-[#647794] dark:text-[#94AACD]">
                 Možete promeniti ulogu ako želite da ovaj telefon koristite na drugi način.
               </p>
             </div>
@@ -222,7 +224,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 clearRegisteredDeviceRole();
                 onRoleReset();
               }}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#FAF8F4] px-4 py-2.5 text-xs font-semibold text-[#0F172A] ring-1 ring-[#0F172A]/12 hover:bg-[#F5EFE6] min-h-[42px]"
+              className="inline-flex items-center gap-2 rounded-xl bg-[#F4F7FC] dark:bg-[#132240] px-4 py-2.5 text-xs font-semibold text-[#0B172A] dark:text-white border border-[#DCE4F0] dark:border-[#27406F] hover:bg-[#E7EFFD] dark:hover:bg-[#1B315C] min-h-[42px]"
             >
               <RotateCcw className="h-4 w-4" />
               Promeni ulogu
@@ -230,9 +232,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </section>
         )}
 
-        <section className="rounded-3xl bg-[#F5EFE6] p-6 ring-1 ring-[#0F172A]/8 space-y-2 text-xs text-[#475569]">
-          <div className="flex items-center gap-2 text-sm font-semibold text-[#0F172A]">
-            <Shield className="h-4 w-4 text-[#3B6FD8] shrink-0" />
+        <section className="rounded-[24px] bg-[#EBF2FE]/70 dark:bg-[#0F1B33] p-6 border border-[#C8DAF7] dark:border-[#223760] space-y-2 text-xs text-[#4F6380] dark:text-[#A4B9DA]">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[#0B172A] dark:text-white">
+            <Shield className="h-4 w-4 text-[#285EC7] dark:text-[#9AC2FF] shrink-0" />
             Privatnost vaše porodice na prvom mestu
           </div>
           <p>
@@ -242,9 +244,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <button
           type="submit"
-          className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0F172A] py-3.5 text-sm font-semibold text-white hover:bg-[#1E293B] min-h-[48px]"
+          className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0B1930] dark:bg-[#9AC2FF] py-3.5 text-sm font-semibold text-white dark:text-[#071122] shadow-sm hover:bg-[#152B4F] dark:hover:bg-[#B8D5FF] min-h-[48px] transition-colors"
         >
-          {saved ? <Check className="h-4 w-4 text-[#A8C7FA]" /> : null}
+          {saved ? <Check className="h-4 w-4 text-[#A8C7FA] dark:text-[#071122]" /> : null}
           {saved ? 'Podešavanja su sačuvana' : 'Sačuvaj podešavanja'}
         </button>
       </form>
@@ -254,24 +256,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <button
           type="button"
           onClick={handleSecretVersionTap}
-          className="text-xs text-[#94A3B8] hover:text-[#64748B] select-none py-2 px-4"
+          className="text-xs text-[#647794] dark:text-[#7E96BD] hover:text-[#0B172A] dark:hover:text-white select-none py-2 px-4"
         >
           MakiBaby Sleep · Verzija 1.0
         </button>
       </div>
 
       {showPinModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-xl">
-            <div className="flex items-center gap-2.5 text-[#0F172A]">
-              <Lock className="h-5 w-5 text-[#3B6FD8]" />
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-[26px] bg-white dark:bg-[#0D172B] border border-[#DCE4F0] dark:border-[#223760] p-6 shadow-xl">
+            <div className="flex items-center gap-2.5 text-[#0B172A] dark:text-white">
+              <Lock className="h-5 w-5 text-[#285EC7] dark:text-[#9AC2FF]" />
               <h2 className="font-display text-lg font-bold">
                 {pinMode === 'claim'
                   ? 'Postavite Administrator PIN'
                   : 'Administrator pristup'}
               </h2>
             </div>
-            <p className="mt-1.5 text-xs text-[#475569]">
+            <p className="mt-1.5 text-xs text-[#526581] dark:text-[#94AACD]">
               {pinMode === 'claim'
                 ? 'Prvi put otvarate napredna podešavanja. Unesite željeni PIN (najmanje 4 karaktera).'
                 : 'Unesite administrator PIN za naprednu dijagnostiku i podešavanja infrastrukture.'}
@@ -283,21 +285,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onChange={(e) => setPinInput(e.target.value)}
                 placeholder="Unesite PIN"
                 autoFocus
-                className="w-full rounded-xl border border-[#0F172A]/15 px-3.5 py-2.5 text-sm text-[#0F172A]"
+                className="w-full rounded-xl border border-[#DCE4F0] dark:border-[#27406F] bg-[#F4F7FC] dark:bg-[#091325] px-3.5 py-2.5 text-sm text-[#0B172A] dark:text-white"
               />
-              {pinError && <p className="text-xs text-rose-700">{pinError}</p>}
+              {pinError && <p className="text-xs text-rose-600 dark:text-rose-400">{pinError}</p>}
               <div className="flex gap-2.5 pt-1">
                 <button
                   type="button"
                   onClick={() => setShowPinModal(false)}
-                  className="flex-1 rounded-xl bg-[#FAF8F4] py-2.5 text-xs font-semibold text-[#0F172A]"
+                  className="flex-1 rounded-xl bg-[#F4F7FC] dark:bg-[#132240] py-2.5 text-xs font-semibold text-[#0B172A] dark:text-white"
                 >
                   Otkaži
                 </button>
                 <button
                   type="submit"
                   disabled={pinBusy || pinInput.length < 4}
-                  className="flex-1 rounded-xl bg-[#0F172A] py-2.5 text-xs font-semibold text-white disabled:opacity-50"
+                  className="flex-1 rounded-xl bg-[#0B1930] dark:bg-[#9AC2FF] py-2.5 text-xs font-semibold text-white dark:text-[#071122] disabled:opacity-50"
                 >
                   {pinBusy ? 'Provera...' : 'Otključaj'}
                 </button>

@@ -596,7 +596,7 @@ export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
   );
 
   return (
-    <main className="min-h-[calc(100vh-64px)] bg-[#0F172A] text-[#FAF8F4] px-4 py-6 sm:px-6">
+    <main className="min-h-screen md:min-h-[calc(100vh-64px)] bg-[#0F172A] text-[#FAF8F4] px-4 py-6 sm:px-6">
       <div ref={remoteAudioContainerRef} className="hidden" />
       <video ref={rawVideoRef} playsInline muted className="hidden" />
 

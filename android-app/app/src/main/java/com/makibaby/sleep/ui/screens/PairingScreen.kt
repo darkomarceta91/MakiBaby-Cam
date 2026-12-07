@@ -1,15 +1,18 @@
 package com.makibaby.sleep.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -43,6 +47,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -52,11 +58,8 @@ import com.journeyapps.barcodescanner.ScanOptions
 import com.makibaby.sleep.data.local.PairedDevice
 import com.makibaby.sleep.data.local.SecureDeviceStore
 import com.makibaby.sleep.data.remote.BackendConfigClient
-import com.makibaby.sleep.ui.theme.CreamCanvas
-import com.makibaby.sleep.ui.theme.MidnightBlue
-import com.makibaby.sleep.ui.theme.MutedSlate
+import com.makibaby.sleep.ui.theme.MakiTheme
 import com.makibaby.sleep.ui.theme.PureWhite
-import com.makibaby.sleep.ui.theme.WarmBeige
 import com.makibaby.sleep.util.DeviceRole
 import com.makibaby.sleep.util.PairingQrPayload
 import com.makibaby.sleep.util.QrCodeUtils
@@ -72,6 +75,7 @@ fun PairingScreen(
     val scope = rememberCoroutineScope()
     val store = remember { SecureDeviceStore(context) }
     val settings = remember { store.getSettings() }
+    val colors = MakiTheme.colors
 
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Kamera QR, 1 = Roditelj skener
     var credentials by remember { mutableStateOf(store.getOrCreateCameraCredentials()) }
@@ -136,218 +140,276 @@ fun PairingScreen(
         }
     }
 
-    Scaffold(
-        containerColor = CreamCanvas,
-        topBar = {
-            TopAppBar(
-                title = { Text("Poveži uređaje") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Nazad")
-                    }
-                }
-            )
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = { activeTab = 0 },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (activeTab == 0) MidnightBlue else PureWhite,
-                        contentColor = if (activeTab == 0) PureWhite else MidnightBlue
-                    )
-                ) {
-                    Text("Telefon kod bebe", maxLines = 1)
-                }
-                Button(
-                    onClick = { activeTab = 1 },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (activeTab == 1) MidnightBlue else PureWhite,
-                        contentColor = if (activeTab == 1) PureWhite else MidnightBlue
-                    )
-                ) {
-                    Text("Moj telefon", maxLines = 1)
-                }
-            }
-
-            if (activeTab == 0) {
-                Card(
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = PureWhite)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = "Pokažite ovaj QR kod drugom telefonu",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MidnightBlue
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Image(
-                            bitmap = qrBitmap.asImageBitmap(),
-                            contentDescription = "QR kod za uparivanje kamere",
-                            modifier = Modifier.size(210.dp)
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "Kod sobe: ${credentials.first}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MidnightBlue
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OutlinedButton(onClick = { credentials = store.rotateCameraCredentials() }) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Napravi novi kod")
-                        }
-                    }
-                }
-            } else {
-                Card(
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = WarmBeige)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = "Skenirajte QR kod sa telefona u sobi",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MidnightBlue
-                        )
-                        Button(
-                            enabled = !busy,
-                            onClick = {
-                                val opts = ScanOptions().apply {
-                                    setPrompt("Uperite kameru u QR kod na drugom telefonu")
-                                    setBeepEnabled(false)
-                                    setOrientationLocked(true)
-                                }
-                                qrScannerLauncher.launch(opts)
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(54.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = MidnightBlue)
-                        ) {
-                            Icon(Icons.Rounded.QrCodeScanner, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(if (busy) "Povezivanje..." else "Skeniraj QR kod")
-                        }
-
-                        Text(
-                            text = "Ili unesite kod sobe ručno:",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MutedSlate
-                        )
-
-                        OutlinedTextField(
-                            value = manualCode,
-                            onValueChange = { manualCode = it.uppercase() },
-                            label = { Text("Kod sobe (npr. MAKI-XXXXXX)") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
-                        OutlinedTextField(
-                            value = manualToken,
-                            onValueChange = { manualToken = it },
-                            label = { Text("Sigurnosni ključ") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
-
-                        errorMessage?.let {
-                            Text(
-                                text = it,
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodyMedium
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.screenBackgroundBrush)
+    ) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                TopAppBar(
+                    title = { Text("Poveži uređaje", color = colors.textPrimary) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Nazad",
+                                tint = colors.textPrimary
                             )
                         }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+                )
+            }
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = { activeTab = 0 },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (activeTab == 0) colors.buttonPrimaryBg else colors.cardSurface,
+                            contentColor = if (activeTab == 0) colors.buttonPrimaryFg else colors.textPrimary
+                        )
+                    ) {
+                        Text("Telefon kod bebe", maxLines = 1)
+                    }
+                    Button(
+                        onClick = { activeTab = 1 },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (activeTab == 1) colors.buttonPrimaryBg else colors.cardSurface,
+                            contentColor = if (activeTab == 1) colors.buttonPrimaryFg else colors.textPrimary
+                        )
+                    ) {
+                        Text("Moj telefon", maxLines = 1)
+                    }
+                }
 
-                        OutlinedButton(
-                            enabled = !busy,
-                            onClick = {
-                                if (manualCode.trim().length < 4 || manualToken.trim().length < 8) {
-                                    errorMessage = "Unesite važeći kod sobe i sigurnosni ključ."
-                                } else {
-                                    val device = PairedDevice(
-                                        roomCode = manualCode.trim(),
-                                        authToken = manualToken.trim(),
-                                        deviceName = "Kamera ${manualCode.trim()}",
-                                        role = "CAMERA",
-                                        pairedAtMillis = System.currentTimeMillis()
-                                    )
-                                    completeParentPairing(device)
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
+                if (activeTab == 0) {
+                    Card(
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+                        border = BorderStroke(1.dp, colors.cardBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text("Poveži ručno")
+                            Text(
+                                text = "Pokažite ovaj QR kod drugom telefonu",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            // Always keep white quiet zone around QR code so scanners read reliably in Dark Mode
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(PureWhite)
+                                    .padding(12.dp)
+                            ) {
+                                Image(
+                                    bitmap = qrBitmap.asImageBitmap(),
+                                    contentDescription = "QR kod za uparivanje kamere",
+                                    modifier = Modifier.size(204.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Kod sobe: ${credentials.first}",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            OutlinedButton(
+                                onClick = { credentials = store.rotateCameraCredentials() },
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.textPrimary)
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Napravi novi kod")
+                            }
+                        }
+                    }
+                } else {
+                    Card(
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(containerColor = colors.cardSurfaceSoft),
+                        border = BorderStroke(1.dp, colors.cardBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = "Skenirajte QR kod sa telefona u sobi",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary
+                            )
+                            Button(
+                                enabled = !busy,
+                                onClick = {
+                                    val opts = ScanOptions().apply {
+                                        setPrompt("Uperite kameru u QR kod na drugom telefonu")
+                                        setBeepEnabled(false)
+                                        setOrientationLocked(true)
+                                    }
+                                    qrScannerLauncher.launch(opts)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.buttonPrimaryBg,
+                                    contentColor = colors.buttonPrimaryFg
+                                )
+                            ) {
+                                Icon(Icons.Rounded.QrCodeScanner, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(if (busy) "Povezivanje..." else "Skeniraj QR kod")
+                            }
+
+                            Text(
+                                text = "Ili unesite kod sobe ručno:",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
+                            )
+
+                            OutlinedTextField(
+                                value = manualCode,
+                                onValueChange = { manualCode = it.uppercase() },
+                                label = { Text("Kod sobe (npr. MAKI-XXXXXX)") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true
+                            )
+                            OutlinedTextField(
+                                value = manualToken,
+                                onValueChange = { manualToken = it },
+                                label = { Text("Sigurnosni ključ") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true
+                            )
+
+                            errorMessage?.let {
+                                Text(
+                                    text = it,
+                                    color = colors.statusError,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+
+                            OutlinedButton(
+                                enabled = !busy,
+                                onClick = {
+                                    if (manualCode.trim().length < 4 || manualToken.trim().length < 8) {
+                                        errorMessage = "Unesite važeći kod sobe i sigurnosni ključ."
+                                    } else {
+                                        val device = PairedDevice(
+                                            roomCode = manualCode.trim(),
+                                            authToken = manualToken.trim(),
+                                            deviceName = "Kamera ${manualCode.trim()}",
+                                            role = "CAMERA",
+                                            pairedAtMillis = System.currentTimeMillis()
+                                        )
+                                        completeParentPairing(device)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, colors.cardBorder)
+                            ) {
+                                Text("Poveži ručno")
+                            }
                         }
                     }
                 }
-            }
 
-            if (savedDevices.isNotEmpty()) {
-                Card(
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = PureWhite)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                if (savedDevices.isNotEmpty()) {
+                    Card(
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+                        border = BorderStroke(1.dp, colors.cardBorder)
                     ) {
-                        Text(
-                            text = "Sačuvani uređaji",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MidnightBlue
-                        )
-                        savedDevices.forEach { device ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(CreamCanvas, RoundedCornerShape(14.dp))
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(device.deviceName, fontWeight = FontWeight.SemiBold, color = MidnightBlue)
-                                    Text(device.roomCode, style = MaterialTheme.typography.labelMedium, color = MutedSlate)
-                                }
-                                Button(
-                                    onClick = { onConnectParentToRoom(device) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = MidnightBlue)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Sačuvani uređaji",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary
+                            )
+                            savedDevices.forEach { device ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.cardSurfaceSoft, RoundedCornerShape(14.dp))
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Gledaj")
-                                }
-                                IconButton(onClick = {
-                                    store.removePairedDevice(device.roomCode)
-                                    savedDevices = store.getPairedDevices()
-                                }) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Ukloni uređaj")
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            device.deviceName,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            device.roomCode,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { onConnectParentToRoom(device) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = colors.buttonPrimaryBg,
+                                            contentColor = colors.buttonPrimaryFg
+                                        )
+                                    ) {
+                                        Text("Gledaj")
+                                    }
+                                    IconButton(onClick = {
+                                        store.removePairedDevice(device.roomCode)
+                                        savedDevices = store.getPairedDevices()
+                                    }) {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Ukloni uređaj",
+                                            tint = colors.statusError
+                                        )
+                                    }
                                 }
                             }
                         }

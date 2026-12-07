@@ -75,8 +75,10 @@ export function App() {
 
   return (
     <div
-      className={`min-h-screen w-full max-w-full overflow-x-hidden ${
-        view === 'tv' ? 'bg-[#090E1A] text-[#FAF8F4]' : 'bg-[#FAF8F4] text-[#0F172A] pb-20 md:pb-6'
+      className={`min-h-screen w-full max-w-full overflow-x-hidden transition-colors duration-200 ${
+        view === 'tv'
+          ? 'bg-[#070D1A] text-[#F1F5FB]'
+          : 'bg-[#F3F6FB] dark:bg-[#060B16] text-[#0B172A] dark:text-[#F1F5FB] pb-24 md:pb-8'
       }`}
     >
       <Header currentView={view} lockedRole={rememberedRole} onNavigate={setView} />

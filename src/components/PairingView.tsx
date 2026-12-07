@@ -190,27 +190,27 @@ export const PairingView: React.FC<PairingViewProps> = ({
   }
 
   return (
-    <main className="mx-auto max-w-4xl px-4 py-6 sm:px-6">
-      <div className="mb-5">
-        <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#0F172A]">
+    <main className="mx-auto max-w-4xl px-5 py-7 sm:px-6 sm:py-8">
+      <div className="mb-6">
+        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0B172A] dark:text-white">
           Poveži uređaje
         </h1>
-        <p className="mt-1 text-sm text-[#475569]">
+        <p className="mt-1.5 text-sm text-[#526581] dark:text-[#94AACD]">
           Uparivanje se radi samo jednom — aplikacija zauvek pamti pouzdane uređaje.
         </p>
       </div>
 
-      <div className="mb-6 grid grid-cols-2 gap-2 rounded-2xl bg-[#F5EFE6] p-1.5">
+      <div className="mb-6 grid grid-cols-2 gap-2 rounded-2xl bg-white dark:bg-[#0D172B] border border-[#DCE4F0] dark:border-[#1E2F52] p-1.5 shadow-sm">
         <button
           type="button"
           onClick={() => {
             stopScanner();
             setRoleTab('camera');
           }}
-          className={`rounded-xl py-3 px-3 text-xs sm:text-sm font-semibold transition-colors min-h-[46px] ${
+          className={`rounded-xl py-3 px-3 text-xs sm:text-sm font-semibold transition-all min-h-[46px] ${
             roleTab === 'camera'
-              ? 'bg-[#0F172A] text-white shadow-sm'
-              : 'text-[#0F172A] hover:bg-white/60'
+              ? 'bg-[#0B1930] dark:bg-[#9AC2FF] text-white dark:text-[#071122] shadow-sm'
+              : 'text-[#526581] dark:text-[#94AACD] hover:text-[#0B172A] dark:hover:text-white'
           }`}
         >
           Telefon u bebinoj sobi
@@ -218,10 +218,10 @@ export const PairingView: React.FC<PairingViewProps> = ({
         <button
           type="button"
           onClick={() => setRoleTab('parent')}
-          className={`rounded-xl py-3 px-3 text-xs sm:text-sm font-semibold transition-colors min-h-[46px] ${
+          className={`rounded-xl py-3 px-3 text-xs sm:text-sm font-semibold transition-all min-h-[46px] ${
             roleTab === 'parent'
-              ? 'bg-[#0F172A] text-white shadow-sm'
-              : 'text-[#0F172A] hover:bg-white/60'
+              ? 'bg-[#0B1930] dark:bg-[#9AC2FF] text-white dark:text-[#071122] shadow-sm'
+              : 'text-[#526581] dark:text-[#94AACD] hover:text-[#0B172A] dark:hover:text-white'
           }`}
         >
           Roditeljski telefon
@@ -229,37 +229,37 @@ export const PairingView: React.FC<PairingViewProps> = ({
       </div>
 
       {roleTab === 'camera' ? (
-        <section className="rounded-3xl bg-white p-6 sm:p-8 shadow-sm ring-1 ring-[#0F172A]/8">
+        <section className="rounded-[28px] bg-white dark:bg-[#0D172B] p-6 sm:p-8 border border-[#DCE4F0] dark:border-[#1E2F52] shadow-[0_12px_34px_-14px_rgba(11,23,42,0.1)]">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
-              <h2 className="font-display text-xl font-semibold text-[#0F172A]">
+              <h2 className="font-display text-xl font-semibold text-[#0B172A] dark:text-white">
                 Pokažite ovaj QR kod drugom telefonu ili TV-u
               </h2>
-              <p className="mt-1 text-sm text-[#475569]">
+              <p className="mt-1 text-sm text-[#526581] dark:text-[#94AACD]">
                 Nakon skeniranja dodirnite dugme na dnu da pokrenete kameru u sobi.
               </p>
             </div>
-            <QrCode className="h-6 w-6 text-[#3B6FD8] shrink-0" />
+            <QrCode className="h-6 w-6 text-[#285EC7] dark:text-[#9AC2FF] shrink-0" />
           </div>
 
-          <div className="mt-6 flex flex-col items-center rounded-2xl bg-[#FAF8F4] p-6">
+          <div className="mt-6 flex flex-col items-center rounded-2xl bg-[#F4F7FC] dark:bg-[#132240] border border-[#E2EAF6] dark:border-[#223760] p-6">
             {qrDataUrl ? (
               <img
                 src={qrDataUrl}
                 alt="QR kod za uparivanje kamere"
-                className="h-52 w-52 rounded-xl bg-white p-2 shadow-sm"
+                className="h-52 w-52 rounded-2xl bg-white p-2.5 shadow-sm"
               />
             ) : (
-              <div className="flex h-52 w-52 items-center justify-center rounded-xl bg-white text-xs text-[#64748B]">
+              <div className="flex h-52 w-52 items-center justify-center rounded-2xl bg-white text-xs text-[#64748B]">
                 Generisanje QR koda...
               </div>
             )}
 
             <div className="mt-4 w-full space-y-1.5 text-center">
-              <p className="font-mono text-lg font-bold tracking-wider text-[#0F172A] tabular-nums">
+              <p className="font-mono text-lg font-bold tracking-wider text-[#0B172A] dark:text-white tabular-nums">
                 {creds.roomCode}
               </p>
-              <p className="font-mono text-xs text-[#64748B] break-all">
+              <p className="font-mono text-xs text-[#647794] dark:text-[#94AACD] break-all">
                 Ključ: {creds.authToken}
               </p>
             </div>
@@ -268,15 +268,15 @@ export const PairingView: React.FC<PairingViewProps> = ({
               <button
                 type="button"
                 onClick={handleCopyCreds}
-                className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-[#0F172A] ring-1 ring-[#0F172A]/12 hover:bg-[#F5EFE6] min-h-[42px]"
+                className="inline-flex items-center gap-2 rounded-xl bg-white dark:bg-[#0D172B] px-4 py-2.5 text-xs font-semibold text-[#0B172A] dark:text-white border border-[#DCE4F0] dark:border-[#27406F] hover:bg-[#EDF3FD] dark:hover:bg-[#182B50] min-h-[42px]"
               >
-                {copied ? <Check className="h-4 w-4 text-emerald-700" /> : <Copy className="h-4 w-4" />}
+                {copied ? <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" /> : <Copy className="h-4 w-4" />}
                 {copied ? 'Kopirano' : 'Kopiraj kod'}
               </button>
               <button
                 type="button"
                 onClick={() => setCreds(generateCameraCredentials())}
-                className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-[#0F172A] ring-1 ring-[#0F172A]/12 hover:bg-[#F5EFE6] min-h-[42px]"
+                className="inline-flex items-center gap-2 rounded-xl bg-white dark:bg-[#0D172B] px-4 py-2.5 text-xs font-semibold text-[#0B172A] dark:text-white border border-[#DCE4F0] dark:border-[#27406F] hover:bg-[#EDF3FD] dark:hover:bg-[#182B50] min-h-[42px]"
               >
                 <RefreshCw className="h-4 w-4" />
                 Novi kod
@@ -287,24 +287,24 @@ export const PairingView: React.FC<PairingViewProps> = ({
           <button
             type="button"
             onClick={onStartAsCamera}
-            className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0F172A] px-5 py-4 text-base font-semibold text-white hover:bg-[#1E293B] transition-colors min-h-[54px]"
+            className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0B1930] dark:bg-[#9AC2FF] px-5 py-4 text-base font-semibold text-white dark:text-[#071122] shadow-sm hover:bg-[#152B4F] dark:hover:bg-[#B8D5FF] transition-colors min-h-[54px]"
           >
             Pokreni kameru u sobi
             <ArrowRight className="h-5 w-5" />
           </button>
         </section>
       ) : (
-        <section className="rounded-3xl bg-[#F5EFE6] p-6 sm:p-8 shadow-sm ring-1 ring-[#0F172A]/8">
+        <section className="rounded-[28px] bg-gradient-to-br from-white via-white to-[#EDF3FD] dark:from-[#0F1B33] dark:to-[#162749] p-6 sm:p-8 border border-[#C8DAF7] dark:border-[#27406F] shadow-[0_12px_34px_-14px_rgba(40,94,199,0.16)]">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
-              <h2 className="font-display text-xl font-semibold text-[#0F172A]">
+              <h2 className="font-display text-xl font-semibold text-[#0B172A] dark:text-white">
                 Skenirajte QR kod sa telefona kod bebe
               </h2>
-              <p className="mt-1 text-sm text-[#475569]">
+              <p className="mt-1 text-sm text-[#526581] dark:text-[#A4B9DA]">
                 Uperite kameru u QR kod da povežete uređaje.
               </p>
             </div>
-            <ScanLine className="h-6 w-6 text-[#0F172A] shrink-0" />
+            <ScanLine className="h-6 w-6 text-[#285EC7] dark:text-[#9AC2FF] shrink-0" />
           </div>
 
           <div className="mt-5">
@@ -312,9 +312,9 @@ export const PairingView: React.FC<PairingViewProps> = ({
               <button
                 type="button"
                 onClick={startScanner}
-                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0F172A] px-5 py-4 text-base font-semibold text-white hover:bg-[#1E293B] min-h-[54px]"
+                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#1C4794] to-[#2F68C4] px-5 py-4 text-base font-semibold text-white shadow-[0_10px_24px_-8px_rgba(40,94,199,0.5)] hover:brightness-110 transition-all min-h-[54px]"
               >
-                <ScanLine className="h-5 w-5 text-[#A8C7FA]" />
+                <ScanLine className="h-5 w-5 text-[#CFE0FF]" />
                 Skeniraj QR kod kamerom
               </button>
             ) : (
@@ -325,7 +325,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
                 <button
                   type="button"
                   onClick={stopScanner}
-                  className="w-full rounded-xl bg-white py-3 text-sm font-semibold text-[#0F172A] ring-1 ring-[#0F172A]/15"
+                  className="w-full rounded-xl bg-white dark:bg-[#0D172B] py-3 text-sm font-semibold text-[#0B172A] dark:text-white border border-[#DCE4F0] dark:border-[#27406F]"
                 >
                   Zatvori skener
                 </button>
@@ -333,44 +333,44 @@ export const PairingView: React.FC<PairingViewProps> = ({
             )}
           </div>
 
-          <form onSubmit={handleManualPair} className="mt-6 space-y-3.5 border-t border-[#0F172A]/10 pt-5">
-            <p className="text-sm font-semibold text-[#0F172A]">Ili unesite kod ručno:</p>
+          <form onSubmit={handleManualPair} className="mt-6 space-y-3.5 border-t border-[#DCE4F0] dark:border-[#223760] pt-5">
+            <p className="text-sm font-semibold text-[#0B172A] dark:text-white">Ili unesite kod ručno:</p>
             <div>
-              <label className="block text-xs text-[#475569] mb-1">Naziv sobe</label>
+              <label className="block text-xs text-[#526581] dark:text-[#94AACD] mb-1">Naziv sobe</label>
               <input
                 type="text"
                 value={manualName}
                 onChange={(e) => setManualName(e.target.value)}
                 placeholder="Bebina soba"
-                className="w-full rounded-xl border border-[#0F172A]/15 bg-white px-3.5 py-3 text-sm text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#0F172A]"
+                className="w-full rounded-xl border border-[#DCE4F0] dark:border-[#27406F] bg-white dark:bg-[#091325] px-3.5 py-3 text-sm text-[#0B172A] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#285EC7]"
               />
             </div>
             <div>
-              <label className="block text-xs text-[#475569] mb-1">Kod sobe</label>
+              <label className="block text-xs text-[#526581] dark:text-[#94AACD] mb-1">Kod sobe</label>
               <input
                 type="text"
                 value={manualCode}
                 onChange={(e) => setManualCode(e.target.value.toUpperCase())}
                 placeholder="MAKI-XXXXXX"
-                className="w-full rounded-xl border border-[#0F172A]/15 bg-white px-3.5 py-3 font-mono text-sm text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#0F172A]"
+                className="w-full rounded-xl border border-[#DCE4F0] dark:border-[#27406F] bg-white dark:bg-[#091325] px-3.5 py-3 font-mono text-sm text-[#0B172A] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#285EC7]"
               />
             </div>
             <div>
-              <label className="block text-xs text-[#475569] mb-1">Sigurnosni ključ</label>
+              <label className="block text-xs text-[#526581] dark:text-[#94AACD] mb-1">Sigurnosni ključ</label>
               <input
                 type="text"
                 value={manualToken}
                 onChange={(e) => setManualToken(e.target.value)}
                 placeholder="Nalepite ključ sa kamere"
-                className="w-full rounded-xl border border-[#0F172A]/15 bg-white px-3.5 py-3 font-mono text-sm text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#0F172A]"
+                className="w-full rounded-xl border border-[#DCE4F0] dark:border-[#27406F] bg-white dark:bg-[#091325] px-3.5 py-3 font-mono text-sm text-[#0B172A] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#285EC7]"
               />
             </div>
 
-            {errorMsg && <p className="text-xs font-medium text-rose-700">{errorMsg}</p>}
+            {errorMsg && <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{errorMsg}</p>}
 
             <button
               type="submit"
-              className="w-full rounded-2xl bg-white py-3.5 text-sm font-semibold text-[#0F172A] ring-1 ring-[#0F172A]/15 hover:bg-[#FAF8F4] min-h-[48px]"
+              className="w-full rounded-2xl bg-white dark:bg-[#0D172B] py-3.5 text-sm font-semibold text-[#0B172A] dark:text-white border border-[#DCE4F0] dark:border-[#27406F] hover:bg-[#F3F7FE] dark:hover:bg-[#162749] min-h-[48px]"
             >
               Poveži uređaj
             </button>
@@ -379,16 +379,16 @@ export const PairingView: React.FC<PairingViewProps> = ({
       )}
 
       {savedDevices.length > 0 && (
-        <section className="mt-8 rounded-3xl bg-white p-6 shadow-sm ring-1 ring-[#0F172A]/8">
-          <h2 className="font-display text-lg font-semibold text-[#0F172A]">
+        <section className="mt-8 rounded-[26px] bg-white dark:bg-[#0D172B] p-6 border border-[#DCE4F0] dark:border-[#1E2F52] shadow-sm">
+          <h2 className="font-display text-lg font-semibold text-[#0B172A] dark:text-white">
             Sačuvane kamere ({savedDevices.length})
           </h2>
-          <div className="mt-4 divide-y divide-[#0F172A]/8">
+          <div className="mt-4 divide-y divide-[#E8EEF6] dark:divide-[#1C2C4A]">
             {savedDevices.map((dev) => (
               <div key={dev.roomCode} className="flex flex-wrap items-center justify-between gap-4 py-3.5">
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-[#0F172A] truncate">{dev.deviceName}</p>
-                  <p className="font-mono text-xs text-[#64748B]">
+                  <p className="text-sm font-semibold text-[#0B172A] dark:text-white truncate">{dev.deviceName}</p>
+                  <p className="font-mono text-xs text-[#647794] dark:text-[#94AACD]">
                     {dev.roomCode} · Povezano {new Date(dev.pairedAt).toLocaleDateString('sr-Latn')}
                   </p>
                 </div>
@@ -396,14 +396,14 @@ export const PairingView: React.FC<PairingViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onConnectAsParent(dev)}
-                    className="rounded-xl bg-[#0F172A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1E293B] min-h-[42px]"
+                    className="rounded-xl bg-[#0B1930] dark:bg-[#9AC2FF] px-4 py-2 text-xs font-semibold text-white dark:text-[#071122] hover:bg-[#152B4F] min-h-[42px]"
                   >
                     Otvori prenos
                   </button>
                   <button
                     type="button"
                     onClick={() => onDevicesChanged(removePairedDevice(dev.roomCode))}
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-rose-700 hover:bg-rose-50"
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                     title="Ukloni kameru"
                   >
                     <Trash2 className="h-4 w-4" />

@@ -1,6 +1,7 @@
 package com.makibaby.sleep.ui.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -8,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.makibaby.sleep.data.local.PairedDevice
 import com.makibaby.sleep.data.local.SecureDeviceStore
@@ -23,7 +25,10 @@ import com.makibaby.sleep.ui.screens.WelcomeScreen
 import com.makibaby.sleep.util.DeviceRole
 
 @Composable
-fun MakiBabyNavHost(isTvDevice: Boolean) {
+fun MakiBabyNavHost(
+    isTvDevice: Boolean,
+    onForceDarkSystemBars: (Boolean) -> Unit = {}
+) {
     val navController = rememberNavController()
     val context = LocalContext.current
     val store = remember { SecureDeviceStore(context) }
@@ -42,6 +47,16 @@ fun MakiBabyNavHost(isTvDevice: Boolean) {
             rememberedRole == DeviceRole.PARENT_MOBILE && activeParentTarget != null -> "parent"
             else -> "welcome"
         }
+    }
+
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route ?: startDestination
+    var parentFullscreen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentRoute, isTvDevice, parentFullscreen) {
+        val forceDark = isTvDevice || currentRoute == "camera" || currentRoute == "tv" ||
+            (currentRoute == "parent" && parentFullscreen)
+        onForceDarkSystemBars(forceDark)
     }
 
     NavHost(navController = navController, startDestination = startDestination) {
@@ -96,8 +111,13 @@ fun MakiBabyNavHost(isTvDevice: Boolean) {
             if (target != null) {
                 ParentMonitorScreen(
                     device = target,
-                    onDisconnect = { navController.popBackStack() },
+                    onFullscreenChange = { parentFullscreen = it },
+                    onDisconnect = {
+                        parentFullscreen = false
+                        navController.popBackStack()
+                    },
                     onDeviceRevoked = {
+                        parentFullscreen = false
                         activeParentTarget = store.getPairedDevices().firstOrNull()
                         navController.popBackStack("welcome", inclusive = false)
                     }
