@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="sr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MakiBaby Sleep — TV Prijemnik</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+  </head>
+  <body>
+    <main class="tv-stage">
+      <video id="cameraVideo" autoplay playsinline></video>
+      <div id="statusOverlay" class="status-overlay">
+        <div class="status-card">
+          <div class="brand-title">MakiBaby Sleep</div>
+          <p id="statusMessage" class="status-text">Čekanje veze sa telefona roditelja...</p>
+        </div>
+      </div>
+      <div id="cornerBadge" class="corner-badge hidden">
+        <span id="cornerDot" class="dot"></span>
+        <span id="cornerText">Veza aktivna</span>
+      </div>
+    </main>
+    <script src="./receiver.js"></script>
+  </body>
+</html>

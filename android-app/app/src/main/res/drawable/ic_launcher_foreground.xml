@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Soft pastel cloud at base -->
+    <path
+        android:fillColor="#A8C7FA"
+        android:fillAlpha="0.28"
+        android:pathData="M27,76 C22,76 19,72 20,68 C21,64 25,62 29,63 C31,58 37,56 42,58 C45,54 53,54 57,58 C62,56 68,58 70,63 C75,62 80,65 80,70 C80,74 76,76 72,76 Z" />
+    <!-- Sleeping crescent moon (warm beige) -->
+    <path
+        android:fillColor="#F5EFE6"
+        android:pathData="M58,28 C44,28 33,39 33,53 C33,67 44,78 58,78 C66,78 73,74 77,68 C73,70 69,71 64,71 C51,71 42,62 42,49 C42,40 48,32 58,28 Z" />
+    <!-- Closed sleeping eye curve -->
+    <path
+        android:strokeColor="#0F172A"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:pathData="M41,51 Q45,55 49,51" />
+    <!-- Small glowing star -->
+    <path
+        android:fillColor="#FDE68A"
+        android:pathData="M71,36 L73,41 L78,43 L73,45 L71,50 L69,45 L64,43 L69,41 Z" />
+    <!-- Tiny accent star -->
+    <path
+        android:fillColor="#A8C7FA"
+        android:pathData="M34,35 L35,38 L38,39 L35,40 L34,43 L33,40 L30,39 L33,38 Z" />
+</vector>

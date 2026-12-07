@@ -1,0 +1,11 @@
+{$DOMAIN} {
+    encode gzip
+
+    @ws_or_health {
+        path /ws* /health
+    }
+
+    reverse_proxy @ws_or_health signaling:8080
+
+    respond / "MakiBaby Sleep Signaling Server (TLS Active)" 200
+}

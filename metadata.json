@@ -1,0 +1,6 @@
+{
+  "name": "MakiBaby Sleep",
+  "description": "Privatna aplikacija za praćenje sna bebe u realnom vremenu preko šifrovane WebRTC veze i kompletnim Android Kotlin/Compose izvornim kodom.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,6 @@
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+-keep class com.makibaby.sleep.data.** { *; }
+-keep class com.makibaby.sleep.cast.CastOptionsProvider { *; }
+-keep class com.google.android.gms.cast.** { *; }
+-dontwarn com.google.android.gms.cast.**
