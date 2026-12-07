@@ -1,8 +1,11 @@
 package com.makibaby.sleep.ui.screens
 
+import android.Manifest
 import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +58,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.makibaby.sleep.MakiBabyApp
 import com.makibaby.sleep.R
 import com.makibaby.sleep.cast.CastHelper
@@ -525,6 +529,11 @@ private fun parseTrustedList(msg: JSONObject): List<TrustedRoomDevice>? {
 }
 
 private fun showLocalAlertNotification(context: Context, kind: String) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    ) {
+        return
+    }
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     val (title, body) = when (kind) {
         "CRY_DETECTED" -> "Zvuk u bebinoj sobi" to "Čuje se plač u bebinoj sobi."

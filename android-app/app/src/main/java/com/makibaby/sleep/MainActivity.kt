@@ -26,8 +26,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
-import androidx.core.content.PermissionChecker
 import com.makibaby.sleep.ui.navigation.MakiBabyNavHost
 import com.makibaby.sleep.ui.theme.CreamCanvas
 import com.makibaby.sleep.ui.theme.MidnightBlue
@@ -58,7 +58,7 @@ class MainActivity : AppCompatActivity() {
                 var allGranted by remember {
                     mutableStateOf(
                         isTvDevice || requiredPermissions.all {
-                            ContextCompat.checkSelfPermission(this, it) == PermissionChecker.PERMISSION_GRANTED
+                            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
                         }
                     )
                 }

@@ -15,6 +15,11 @@ on:
         description: 'Optional Google Cast Receiver Application ID'
         required: false
         default: ''
+      build_release:
+        description: 'Build release APKs even without signing secrets (unsigned)'
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   build-android:
@@ -38,6 +43,44 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
+      - name: Build Mobile Debug APK
+        env:
+          PUBLIC_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
+          DEFAULT_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
+          CAST_APP_ID: ${{ github.event.inputs.cast_app_id || secrets.CAST_APP_ID || '' }}
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+        run: gradle --project-dir android-app --no-daemon --stacktrace assembleMobileDebug
+
+      - name: Build Android TV Debug APK
+        env:
+          PUBLIC_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
+          DEFAULT_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
+          CAST_APP_ID: ${{ github.event.inputs.cast_app_id || secrets.CAST_APP_ID || '' }}
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+        run: gradle --project-dir android-app --no-daemon --stacktrace assembleTvDebug
+
+      - name: Upload Mobile Debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: makibaby-sleep-mobile-apks
+          if-no-files-found: error
+          path: android-app/app/build/outputs/apk/mobile/debug/app-mobile-debug.apk
+
+      - name: Upload Android TV Debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: makibaby-sleep-tv-apks
+          if-no-files-found: error
+          path: android-app/app/build/outputs/apk/tv/debug/app-tv-debug.apk
+
+      - name: Run Android Lint (Mobile Debug)
+        env:
+          PUBLIC_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
+          DEFAULT_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
+          CAST_APP_ID: ${{ github.event.inputs.cast_app_id || secrets.CAST_APP_ID || '' }}
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+        run: gradle --project-dir android-app --no-daemon --stacktrace lintMobileDebug
+
       - name: Decode optional Android release keystore
         id: keystore
         env:
@@ -53,7 +96,8 @@ jobs:
             echo "path=" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Run Android Lint and build Mobile & TV APKs
+      - name: Build Mobile Release APK (optional)
+        if: ${{ steps.keystore.outputs.path != '' || inputs.build_release == true }}
         env:
           PUBLIC_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
           DEFAULT_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
@@ -63,28 +107,27 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || '' }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || '' }}
           ANDROID_VERSION_CODE: ${{ github.run_number }}
-        run: |
-          gradle --project-dir android-app --no-daemon \
-            lintMobileDebug \
-            assembleMobileDebug \
-            assembleTvDebug \
-            assembleMobileRelease \
-            assembleTvRelease
+        run: gradle --project-dir android-app --no-daemon --stacktrace assembleMobileRelease
 
-      - name: Upload Mobile APKs
+      - name: Build Android TV Release APK (optional)
+        if: ${{ steps.keystore.outputs.path != '' || inputs.build_release == true }}
+        env:
+          PUBLIC_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
+          DEFAULT_BACKEND_URL: ${{ github.event.inputs.default_backend_url || secrets.PUBLIC_BACKEND_URL || secrets.DEFAULT_BACKEND_URL || '' }}
+          CAST_APP_ID: ${{ github.event.inputs.cast_app_id || secrets.CAST_APP_ID || '' }}
+          ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.path || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || '' }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || '' }}
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+        run: gradle --project-dir android-app --no-daemon --stacktrace assembleTvRelease
+
+      - name: Upload Release APKs (optional)
+        if: ${{ steps.keystore.outputs.path != '' || inputs.build_release == true }}
         uses: actions/upload-artifact@v7
         with:
-          name: makibaby-sleep-mobile-apks
+          name: makibaby-sleep-release-apks
           if-no-files-found: warn
           path: |
-            android-app/app/build/outputs/apk/mobile/debug/*.apk
             android-app/app/build/outputs/apk/mobile/release/*.apk
-
-      - name: Upload Android TV APKs
-        uses: actions/upload-artifact@v7
-        with:
-          name: makibaby-sleep-tv-apks
-          if-no-files-found: warn
-          path: |
-            android-app/app/build/outputs/apk/tv/debug/*.apk
             android-app/app/build/outputs/apk/tv/release/*.apk

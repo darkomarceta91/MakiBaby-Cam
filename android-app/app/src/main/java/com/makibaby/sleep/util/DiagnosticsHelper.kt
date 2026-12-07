@@ -6,8 +6,8 @@ import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.os.Build
 import android.os.PowerManager
+import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
-import androidx.core.content.PermissionChecker
 import com.makibaby.sleep.data.local.MonitorSettings
 import com.makibaby.sleep.data.local.SecureDeviceStore
 import com.makibaby.sleep.data.remote.BackendConfigClient
@@ -68,10 +68,10 @@ object DiagnosticsHelper {
         }
 
         // 2. Dozvole
-        val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PermissionChecker.PERMISSION_GRANTED
-        val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PermissionChecker.PERMISSION_GRANTED
+        val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PermissionChecker.PERMISSION_GRANTED
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         } else true
 
         items += if (camOk && micOk && notifOk) {
