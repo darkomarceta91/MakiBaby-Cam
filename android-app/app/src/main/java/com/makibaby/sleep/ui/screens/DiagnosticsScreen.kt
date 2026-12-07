@@ -1,5 +1,16 @@
 package com.makibaby.sleep.ui.screens
 
+import android.Manifest
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.net.Uri
+import android.os.Build
+import android.os.IBinder
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,8 +63,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.makibaby.sleep.data.local.SecureDeviceStore
+import com.makibaby.sleep.service.ParentMonitorForegroundService
 import com.makibaby.sleep.ui.theme.MakiTheme
 import com.makibaby.sleep.util.CheckStatus
+import com.makibaby.sleep.util.DiagnosticFixAction
 import com.makibaby.sleep.util.DiagnosticReport
 import com.makibaby.sleep.util.DiagnosticsHelper
 import kotlinx.coroutines.launch
@@ -70,13 +84,45 @@ fun DiagnosticsScreen(
 
     var testing by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf<DiagnosticReport?>(null) }
+    var parentService by remember { mutableStateOf<ParentMonitorForegroundService?>(null) }
+
+    // Poveži se samo ako je ParentMonitorForegroundService već aktivan (ne pokreći novi!)
+    DisposableEffect(Unit) {
+        val intent = Intent(context, ParentMonitorForegroundService::class.java)
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                parentService = (binder as? ParentMonitorForegroundService.LocalBinder)?.getService()
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                parentService = null
+            }
+        }
+        context.bindService(intent, conn, 0)
+        onDispose {
+            runCatching { context.unbindService(conn) }
+        }
+    }
 
     fun runChecks() {
         scope.launch {
             testing = true
-            report = DiagnosticsHelper.runFullDiagnostics(context, store.getSettings())
+            val svc = parentService
+            report = DiagnosticsHelper.runFullDiagnostics(
+                context = context,
+                settings = store.getSettings(),
+                liveCameraTelemetry = svc?.telemetry?.value,
+                liveWebRtcStats = svc?.webRtcManager?.stats?.value,
+                hasLiveVideoTrack = svc?.webRtcManager?.remoteVideoTrack?.value != null
+            )
             testing = false
         }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        runChecks()
     }
 
     LaunchedEffect(Unit) {
@@ -92,7 +138,7 @@ fun DiagnosticsScreen(
             containerColor = Color.Transparent,
             topBar = {
                 TopAppBar(
-                    title = { Text("Dijagnostika veze", color = colors.textPrimary) },
+                    title = { Text("Test prije spavanja", color = colors.textPrimary) },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
                             Icon(
@@ -116,15 +162,17 @@ fun DiagnosticsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 report?.let { rep ->
+                    val failCount = rep.items.count { it.status == CheckStatus.FAIL }
+                    val warnCount = rep.items.count { it.status == CheckStatus.WARN }
                     val summaryColor = when {
-                        rep.readyForCellular -> colors.statusSuccess
-                        rep.readyForWifi -> colors.statusWarn
-                        else -> colors.statusError
+                        failCount > 0 -> colors.statusError
+                        warnCount > 0 -> colors.statusWarn
+                        else -> colors.statusSuccess
                     }
                     Card(
                         shape = RoundedCornerShape(24.dp),
                         colors = CardDefaults.cardColors(containerColor = colors.cardSurfaceSoft),
-                        border = BorderStroke(1.dp, summaryColor.copy(alpha = 0.45f))
+                        border = BorderStroke(1.dp, summaryColor.copy(alpha = 0.5f))
                     ) {
                         Column(
                             modifier = Modifier.padding(18.dp),
@@ -132,17 +180,18 @@ fun DiagnosticsScreen(
                         ) {
                             Text(
                                 text = when {
+                                    failCount > 0 -> "Potrebne su izmene pre spavanja ($failCount grešaka)"
                                     rep.readyForCellular -> "Sistem je spreman za Wi-Fi i 4G/5G nadzor"
-                                    rep.readyForWifi -> "Spremno samo za Wi-Fi · Nedostaje TURN za 4G/5G"
-                                    else -> "Potrebno je podešavanje pre korišćenja"
+                                    rep.readyForWifi -> "Spreman za Wi-Fi · Obratite pažnju na upozorenja"
+                                    else -> "Proverite internet i podešavanja pre spavanja"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.textPrimary
                             )
                             Text(
-                                text = "Svaka stavka ispod se realno testira protiv vaših podešenih servera.",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = "Svaka stavka ispod se realno proverava na uređaju i serveru — neproverene stavke nikada nisu označene kao uspešne.",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
                             )
                         }
@@ -159,31 +208,87 @@ fun DiagnosticsScreen(
                             colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
                             border = BorderStroke(1.dp, colors.cardBorder)
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(15.dp),
-                                verticalAlignment = Alignment.Top
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(
-                                    icon,
-                                    contentDescription = null,
-                                    tint = tint,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.title,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.textPrimary
+                                Row(verticalAlignment = Alignment.Top) {
+                                    Icon(
+                                        icon,
+                                        contentDescription = null,
+                                        tint = tint,
+                                        modifier = Modifier.size(22.dp)
                                     )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = item.detail,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.textSecondary
-                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.textPrimary
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = item.detail,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.textSecondary
+                                        )
+                                        item.fixHint?.let { hint ->
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = "Rešenje: $hint",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = tint
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (item.fixAction != DiagnosticFixAction.NONE) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            when (item.fixAction) {
+                                                DiagnosticFixAction.REQUEST_PERMISSIONS -> {
+                                                    val perms = buildList {
+                                                        add(Manifest.permission.CAMERA)
+                                                        add(Manifest.permission.RECORD_AUDIO)
+                                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                            add(Manifest.permission.POST_NOTIFICATIONS)
+                                                        }
+                                                    }.toTypedArray()
+                                                    permissionLauncher.launch(perms)
+                                                }
+                                                DiagnosticFixAction.OPEN_BATTERY_SETTINGS -> {
+                                                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                                        data = Uri.parse("package:${context.packageName}")
+                                                    }
+                                                    context.startActivity(intent)
+                                                }
+                                                DiagnosticFixAction.OPEN_NOTIFICATION_SETTINGS -> {
+                                                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                    }
+                                                    context.startActivity(intent)
+                                                }
+                                                DiagnosticFixAction.OPEN_SERVER_SETTINGS -> onOpenSettings()
+                                                DiagnosticFixAction.NONE -> Unit
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, tint)
+                                    ) {
+                                        Text(
+                                            text = when (item.fixAction) {
+                                                DiagnosticFixAction.REQUEST_PERMISSIONS -> "Odobri dozvole"
+                                                DiagnosticFixAction.OPEN_BATTERY_SETTINGS -> "Dozvoli pozadinski rad"
+                                                DiagnosticFixAction.OPEN_NOTIFICATION_SETTINGS -> "Podešavanja obaveštenja"
+                                                DiagnosticFixAction.OPEN_SERVER_SETTINGS -> "Otvori Podešavanja"
+                                                DiagnosticFixAction.NONE -> ""
+                                            },
+                                            color = tint
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -213,7 +318,7 @@ fun DiagnosticsScreen(
                     } else {
                         Icon(Icons.Rounded.NetworkCheck, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Testiraj vezu ponovo", fontWeight = FontWeight.SemiBold)
+                        Text("Pokreni Test prije spavanja", fontWeight = FontWeight.SemiBold)
                     }
                 }
 
@@ -226,7 +331,7 @@ fun DiagnosticsScreen(
                     border = BorderStroke(1.dp, colors.cardBorder),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.textPrimary)
                 ) {
-                    Text("Otvori Podešavanja servera")
+                    Text("Otvori Podešavanja")
                 }
             }
         }

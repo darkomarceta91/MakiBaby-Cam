@@ -1,5 +1,9 @@
 package com.makibaby.sleep.ui.navigation
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -13,6 +17,10 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.makibaby.sleep.data.local.PairedDevice
 import com.makibaby.sleep.data.local.SecureDeviceStore
+import com.makibaby.sleep.ui.components.PermissionRequiredDialog
+import com.makibaby.sleep.ui.components.hasAllPermissions
+import com.makibaby.sleep.ui.components.isAnyPermissionPermanentlyDenied
+import com.makibaby.sleep.ui.components.openAppSettings
 import com.makibaby.sleep.ui.screens.AdminSettingsScreen
 import com.makibaby.sleep.ui.screens.CameraMonitorScreen
 import com.makibaby.sleep.ui.screens.DiagnosticsScreen
@@ -34,16 +42,20 @@ fun MakiBabyNavHost(
     val store = remember { SecureDeviceStore(context) }
 
     var rememberedRole by remember { mutableStateOf(store.getRegisteredRole()) }
+    var savedRooms by remember { mutableStateOf(store.getPairedDevices()) }
     var activeParentTarget by remember {
-        val lastCode = store.getLastActiveRoomCode()
-        val saved = store.getPairedDevices().firstOrNull { it.roomCode == lastCode }
-            ?: store.getPairedDevices().firstOrNull()
+        val lastName = store.getLastActiveRoomName()
+        val lastId = store.getLastActiveRoomId()
+        val saved = savedRooms.firstOrNull {
+            (!lastId.isNullOrBlank() && it.roomId == lastId) ||
+                (lastName != null && it.roomName.equals(lastName, ignoreCase = true))
+        } ?: savedRooms.firstOrNull()
         mutableStateOf<PairedDevice?>(saved)
     }
 
     val startDestination = remember(isTvDevice) {
         when {
-            isTvDevice || rememberedRole == DeviceRole.PARENT_TV -> "tv"
+            isTvDevice -> "tv"
             rememberedRole == DeviceRole.PARENT_MOBILE && activeParentTarget != null -> "parent"
             else -> "welcome"
         }
@@ -53,27 +65,83 @@ fun MakiBabyNavHost(
     val currentRoute = backStackEntry?.destination?.route ?: startDestination
     var parentFullscreen by remember { mutableStateOf(false) }
 
+    val cameraRequiredPerms = remember {
+        arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+    }
+    val cameraLaunchPerms = remember {
+        buildList {
+            add(Manifest.permission.CAMERA)
+            add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }.toTypedArray()
+    }
+    var pendingCameraFromPairing by remember { mutableStateOf(false) }
+    var showCameraPermDialog by remember { mutableStateOf(false) }
+    var cameraPermPermanentlyDenied by remember { mutableStateOf(false) }
+
+    fun navigateToCameraRole(popToWelcome: Boolean) {
+        rememberedRole = store.saveRegisteredRole(DeviceRole.CAMERA)
+        if (popToWelcome) {
+            navController.navigate("camera") {
+                popUpTo("welcome")
+            }
+        } else {
+            navController.navigate("camera")
+        }
+    }
+
+    val cameraPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        if (hasAllPermissions(context, cameraRequiredPerms)) {
+            navigateToCameraRole(popToWelcome = pendingCameraFromPairing)
+        } else {
+            cameraPermPermanentlyDenied = isAnyPermissionPermanentlyDenied(context, cameraRequiredPerms)
+            showCameraPermDialog = true
+        }
+    }
+
+    fun requestCameraAndStart(popToWelcome: Boolean) {
+        if (isTvDevice) {
+            navController.navigate("tv")
+            return
+        }
+        pendingCameraFromPairing = popToWelcome
+        if (hasAllPermissions(context, cameraRequiredPerms)) {
+            navigateToCameraRole(popToWelcome)
+        } else {
+            cameraPermLauncher.launch(cameraLaunchPerms)
+        }
+    }
+
     LaunchedEffect(currentRoute, isTvDevice, parentFullscreen) {
+        savedRooms = store.getPairedDevices()
         val forceDark = isTvDevice || currentRoute == "camera" || currentRoute == "tv" ||
             (currentRoute == "parent" && parentFullscreen)
         onForceDarkSystemBars(forceDark)
+    }
+
+    if (showCameraPermDialog) {
+        PermissionRequiredDialog(
+            title = "Kamera i mikrofon su potrebni za Bebinu sobu",
+            message = "Da bi ovaj telefon radio kao kamera u bebinoj sobi, potrebne su dozvole za kameru i mikrofon. Video i zvuk se ne snimaju.",
+            permanentlyDenied = cameraPermPermanentlyDenied,
+            onRetryRequest = { cameraPermLauncher.launch(cameraLaunchPerms) },
+            onOpenSettings = { openAppSettings(context) },
+            onDismiss = { showCameraPermDialog = false }
+        )
     }
 
     NavHost(navController = navController, startDestination = startDestination) {
         composable("welcome") {
             WelcomeScreen(
                 hasSavedCamera = activeParentTarget != null,
-                rememberedRole = rememberedRole,
-                onSelectCamera = {
-                    if (isTvDevice || rememberedRole == DeviceRole.PARENT_TV) {
-                        navController.navigate("tv")
-                    } else {
-                        rememberedRole = store.saveRegisteredRole(DeviceRole.CAMERA)
-                        navController.navigate("camera")
-                    }
-                },
+                savedRooms = savedRooms,
+                onSelectBabyRoom = { requestCameraAndStart(popToWelcome = false) },
                 onSelectParent = {
-                    if (isTvDevice || rememberedRole == DeviceRole.PARENT_TV) {
+                    if (isTvDevice) {
                         navController.navigate("tv")
                     } else if (activeParentTarget != null) {
                         rememberedRole = store.saveRegisteredRole(DeviceRole.PARENT_MOBILE)
@@ -82,11 +150,16 @@ fun MakiBabyNavHost(
                         navController.navigate("pairing")
                     }
                 },
-                onSelectTvMode = {
-                    rememberedRole = store.saveRegisteredRole(DeviceRole.PARENT_TV)
-                    navController.navigate("tv")
+                onSelectSavedRoom = { room ->
+                    if (!isTvDevice) {
+                        activeParentTarget = room
+                        store.setLastActiveRoom(room.roomId, room.roomName)
+                        rememberedRole = store.saveRegisteredRole(DeviceRole.PARENT_MOBILE)
+                        navController.navigate("parent")
+                    }
                 },
                 onOpenPairing = { navController.navigate("pairing") },
+                onOpenPreSleepCheck = { navController.navigate("diagnostics") },
                 onOpenHistory = { navController.navigate("history") },
                 onOpenSettings = { navController.navigate("settings") }
             )
@@ -94,9 +167,11 @@ fun MakiBabyNavHost(
         composable("pairing") {
             PairingScreen(
                 onBack = { navController.popBackStack() },
+                onStartCameraRoom = { requestCameraAndStart(popToWelcome = true) },
                 onConnectParentToRoom = { device ->
                     rememberedRole = store.saveRegisteredRole(DeviceRole.PARENT_MOBILE)
                     activeParentTarget = device
+                    savedRooms = store.getPairedDevices()
                     navController.navigate("parent") {
                         popUpTo("welcome")
                     }
@@ -112,14 +187,30 @@ fun MakiBabyNavHost(
                 ParentMonitorScreen(
                     device = target,
                     onFullscreenChange = { parentFullscreen = it },
+                    onRoomRenamed = { newName ->
+                        activeParentTarget = activeParentTarget?.copy(
+                            roomName = newName,
+                            deviceName = newName
+                        )
+                    },
+                    onSwitchRoom = { newRoom ->
+                        activeParentTarget = newRoom
+                        store.setLastActiveRoom(newRoom.roomId, newRoom.roomName)
+                    },
+                    onOpenPreSleepCheck = { navController.navigate("diagnostics") },
                     onDisconnect = {
                         parentFullscreen = false
-                        navController.popBackStack()
+                        navController.navigate("welcome") {
+                            popUpTo("welcome") { inclusive = true }
+                        }
                     },
                     onDeviceRevoked = {
                         parentFullscreen = false
-                        activeParentTarget = store.getPairedDevices().firstOrNull()
-                        navController.popBackStack("welcome", inclusive = false)
+                        savedRooms = store.getPairedDevices()
+                        activeParentTarget = savedRooms.firstOrNull()
+                        navController.navigate("welcome") {
+                            popUpTo("welcome") { inclusive = true }
+                        }
                     }
                 )
             }
@@ -144,6 +235,7 @@ fun MakiBabyNavHost(
                 rememberedRole = rememberedRole,
                 isTvDevice = isTvDevice,
                 onBack = { navController.popBackStack() },
+                onOpenPreSleepCheck = { navController.navigate("diagnostics") },
                 onOpenAdmin = { navController.navigate("admin") }
             )
         }
@@ -161,7 +253,7 @@ fun MakiBabyNavHost(
         composable("diagnostics") {
             DiagnosticsScreen(
                 onBack = { navController.popBackStack() },
-                onOpenSettings = { navController.popBackStack() }
+                onOpenSettings = { navController.navigate("settings") }
             )
         }
     }

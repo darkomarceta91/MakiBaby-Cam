@@ -1,14 +1,18 @@
 package com.makibaby.sleep.ui.screens
 
 import android.Manifest
-import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
-import android.media.AudioManager
-import android.os.Build
+import android.os.IBinder
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,17 +26,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Cast
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.NightlightRound
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -44,6 +60,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -51,7 +68,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,37 +78,46 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import com.makibaby.sleep.MakiBabyApp
-import com.makibaby.sleep.R
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.makibaby.sleep.audio.LullabyPlayer
 import com.makibaby.sleep.cast.CastHelper
 import com.makibaby.sleep.data.local.PairedDevice
 import com.makibaby.sleep.data.local.SecureDeviceStore
-import com.makibaby.sleep.data.local.SleepDatabase
-import com.makibaby.sleep.data.local.SleepSessionEntity
-import com.makibaby.sleep.data.local.TrustedRoomDevice
 import com.makibaby.sleep.data.remote.BackendConfigClient
-import com.makibaby.sleep.data.remote.RemoteBackendConfig
-import com.makibaby.sleep.signaling.SignalingClient
+import com.makibaby.sleep.notification.NotificationHelper
+import com.makibaby.sleep.service.ParentCameraTelemetry
+import com.makibaby.sleep.service.ParentMonitorForegroundService
+import com.makibaby.sleep.signaling.SignalingStatus
+import com.makibaby.sleep.ui.components.PermissionRequiredDialog
+import com.makibaby.sleep.ui.components.WebRtcVideoSurface
+import com.makibaby.sleep.ui.components.isAnyPermissionPermanentlyDenied
+import com.makibaby.sleep.ui.components.openAppSettings
 import com.makibaby.sleep.ui.theme.MakiTheme
 import com.makibaby.sleep.ui.theme.PureWhite
 import com.makibaby.sleep.ui.theme.SoftPastelBlue
-import com.makibaby.sleep.util.DeviceRole
+import com.makibaby.sleep.util.EnvironmentSensors
+import com.makibaby.sleep.util.NetworkTransportType
 import com.makibaby.sleep.webrtc.VideoQualityPreset
 import com.makibaby.sleep.webrtc.WebRtcConnectionRoute
-import com.makibaby.sleep.webrtc.WebRtcManager
+import com.makibaby.sleep.webrtc.WebRtcStatsSnapshot
 import kotlinx.coroutines.launch
-import org.json.JSONObject
-import org.webrtc.PeerConnection
-import org.webrtc.SurfaceViewRenderer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun ParentMonitorScreen(
     device: PairedDevice,
     onFullscreenChange: (Boolean) -> Unit = {},
+    onRoomRenamed: (String) -> Unit = {},
+    onSwitchRoom: (PairedDevice) -> Unit = {},
+    onOpenPreSleepCheck: () -> Unit = {},
     onDisconnect: () -> Unit,
     onDeviceRevoked: () -> Unit
 ) {
@@ -100,172 +125,148 @@ fun ParentMonitorScreen(
     val scope = rememberCoroutineScope()
     val store = remember { SecureDeviceStore(context) }
     val settings = remember { store.getSettings() }
-    val db = remember { SleepDatabase.getInstance(context) }
     val localDeviceId = remember { store.getOrCreateDeviceId() }
+    val localDeviceSecret = remember { store.getOrCreateDeviceSecret() }
     val colors = MakiTheme.colors
 
-    val signalingClient = remember { SignalingClient(scope) }
-    val webRtcManager = remember {
-        WebRtcManager(context, scope, signalingClient, role = DeviceRole.PARENT_MOBILE)
+    var service by remember { mutableStateOf<ParentMonitorForegroundService?>(null) }
+    var serviceStartedAndSeenActive by remember { mutableStateOf(false) }
+
+    var isTalking by remember { mutableStateOf(false) }
+    var isFullscreen by remember { mutableStateOf(false) }
+    var showStatusPanel by remember { mutableStateOf(false) }
+    var showLullabyDialog by remember { mutableStateOf(false) }
+    var showRoomSwitcher by remember { mutableStateOf(false) }
+    var castStatus by remember { mutableStateOf<String?>(null) }
+    var showMicPermDialog by remember { mutableStateOf(false) }
+    var micPermPermanentlyDenied by remember { mutableStateOf(false) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val savedRooms = remember(device) { store.getPairedDevices() }
+
+    LaunchedEffect(device.roomId, device.roomName) {
+        ParentMonitorForegroundService.startOrSwitchRoom(context, device)
     }
 
-    var cameraBattery by remember { mutableIntStateOf(-1) }
-    var soundLevel by remember { mutableFloatStateOf(0f) }
-    var isTalking by remember { mutableStateOf(false) }
-    var nightMode by remember { mutableStateOf(false) }
-    var isFullscreen by remember { mutableStateOf(false) }
-    var speakerMuted by remember { mutableStateOf(false) }
-    var speakerVolume by remember { mutableFloatStateOf(0.85f) }
-    var selectedQuality by remember { mutableStateOf(VideoQualityPreset.AUTO) }
-    var remoteConfig by remember { mutableStateOf<RemoteBackendConfig?>(null) }
-    var castStatus by remember { mutableStateOf<String?>(null) }
-    var trustedDevices by remember { mutableStateOf<List<TrustedRoomDevice>>(emptyList()) }
+    DisposableEffect(Unit) {
+        val intent = Intent(context, ParentMonitorForegroundService::class.java)
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                service = (binder as? ParentMonitorForegroundService.LocalBinder)?.getService()
+            }
 
-    var sessionId by remember { mutableStateOf<Long?>(null) }
-    val sessionStartMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var soundAlerts by remember { mutableIntStateOf(0) }
-    var motionAlerts by remember { mutableIntStateOf(0) }
+            override fun onServiceDisconnected(name: ComponentName?) {
+                service = null
+            }
+        }
+        context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        onDispose {
+            service?.setTalkToBaby(false)
+            onFullscreenChange(false)
+            runCatching { context.unbindService(connection) }
+        }
+    }
 
-    val remoteTrack by webRtcManager.remoteVideoTrack.collectAsState()
-    val stats by webRtcManager.stats.collectAsState()
+    val boundService = service
+
+    DisposableEffect(lifecycleOwner, boundService) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                isTalking = false
+                boundService?.setTalkToBaby(false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val talkbackMicLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            micPermPermanentlyDenied = isAnyPermissionPermanentlyDenied(context, arrayOf(Manifest.permission.RECORD_AUDIO))
+            showMicPermDialog = true
+        }
+    }
+
+    val isMonitoring by (boundService?.isMonitoring?.collectAsState() ?: remember { mutableStateOf(true) })
+    val currentRoomId by (boundService?.roomId?.collectAsState() ?: remember { mutableStateOf(device.roomId) })
+    val currentRoomName by (boundService?.roomName?.collectAsState() ?: remember { mutableStateOf(device.roomName) })
+    val accessState by (boundService?.accessState?.collectAsState() ?: remember { mutableStateOf("connecting") })
+    val accessMessage by (boundService?.accessMessage?.collectAsState() ?: remember { mutableStateOf<String?>(null) })
+    val remoteConfig by (boundService?.remoteConfig?.collectAsState() ?: remember { mutableStateOf(null) })
+    val telemetry by (boundService?.telemetry?.collectAsState() ?: remember { mutableStateOf(ParentCameraTelemetry()) })
+    val lastConnectedAtMillis by (boundService?.lastConnectedAtMillis?.collectAsState() ?: remember { mutableStateOf(null) })
+    val audioRouteLabel by (boundService?.audioRouteLabel?.collectAsState() ?: remember { mutableStateOf("Zvučnik") })
+    val audioFocusInterrupted by (boundService?.audioFocusInterrupted?.collectAsState() ?: remember { mutableStateOf(false) })
+    val speakerMuted by (boundService?.speakerMuted?.collectAsState() ?: remember { mutableStateOf(false) })
+    val speakerVolume by (boundService?.speakerVolume?.collectAsState() ?: remember { mutableStateOf(0.85f) })
+    val selectedQuality by (boundService?.selectedQuality?.collectAsState() ?: remember { mutableStateOf(VideoQualityPreset.AUTO) })
+    val signalingStatus by (boundService?.signalingClient?.status?.collectAsState()
+        ?: remember { mutableStateOf(SignalingStatus.CONNECTING) })
+    val remoteTrack by (boundService?.webRtcManager?.remoteVideoTrack?.collectAsState()
+        ?: remember { mutableStateOf(null) })
+    val stats by (boundService?.webRtcManager?.stats?.collectAsState()
+        ?: remember { mutableStateOf(WebRtcStatsSnapshot()) })
+    val unacknowledgedAlerts by NotificationHelper.unacknowledgedAlerts.collectAsState()
+
+    LaunchedEffect(isMonitoring) {
+        if (isMonitoring) {
+            serviceStartedAndSeenActive = true
+        } else if (serviceStartedAndSeenActive && boundService != null) {
+            // Zaustavljeno iz notifikacije
+            onDisconnect()
+        }
+    }
+
+    LaunchedEffect(currentRoomName) {
+        if (currentRoomName.isNotBlank() && currentRoomName != device.roomName) {
+            onRoomRenamed(currentRoomName)
+        }
+    }
+
+    LaunchedEffect(accessState) {
+        if (accessState == "revoked") {
+            boundService?.stopMonitoringCleanly()
+            onDeviceRevoked()
+        }
+    }
 
     LaunchedEffect(isFullscreen) {
         onFullscreenChange(isFullscreen)
     }
 
-    LaunchedEffect(speakerVolume, speakerMuted) {
-        webRtcManager.setRemoteAudioVolume(if (speakerMuted) 0f else speakerVolume)
-    }
-
-    LaunchedEffect(device.roomCode) {
-        val audioMgr = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        audioMgr.mode = AudioManager.MODE_IN_COMMUNICATION
-        audioMgr.isSpeakerphoneOn = true
-
-        val insertedId = db.sleepSessionDao().insert(
-            SleepSessionEntity(
-                startTimeMillis = sessionStartMs,
-                endTimeMillis = null,
-                role = "PARENT",
-                pairedDeviceName = device.deviceName
-            )
-        )
-        sessionId = insertedId
-
-        val baseUrl = settings.resolveBackendBaseUrl()
-        val fetchedCfg = BackendConfigClient.fetchConfig(baseUrl)
-        remoteConfig = fetchedCfg
-        val effectiveWs = fetchedCfg?.signalingWsUrl?.takeIf { it.isNotBlank() }
-            ?: settings.effectiveSignalingUrl()
-        val iceServers: List<PeerConnection.IceServer> = BackendConfigClient.fetchEphemeralIceServers(
-            settings = settings,
-            roomCode = device.roomCode,
-            authToken = device.authToken,
-            deviceId = localDeviceId
-        )
-
-        webRtcManager.startLocalMedia(enableVideo = false, enableAudio = true)
-        signalingClient.connect(
-            signalingUrl = effectiveWs,
-            roomCode = device.roomCode,
-            authToken = device.authToken,
-            role = DeviceRole.PARENT_MOBILE,
-            peerId = store.getOrCreatePeerId(),
-            deviceId = localDeviceId,
-            deviceSecret = store.getOrCreateDeviceSecret(),
-            isTv = false,
-            deviceName = Build.MODEL
-        )
-
-        signalingClient.events.collect { msg ->
-            when (msg.optString("type")) {
-                "joined" -> {
-                    parseTrustedList(msg)?.let { trustedDevices = it }
-                    if (msg.optBoolean("cameraOnline", false)) {
-                        signalingClient.send(JSONObject().put("type", "request-offer"))
-                    }
-                }
-                "trusted-devices" -> {
-                    parseTrustedList(msg)?.let { trustedDevices = it }
-                }
-                "device-revoked" -> {
-                    store.removePairedDevice(device.roomCode)
-                    onDeviceRevoked()
-                }
-                "camera-online" -> {
-                    signalingClient.send(JSONObject().put("type", "request-offer"))
-                }
-                "offer" -> {
-                    webRtcManager.handleIncomingOffer(
-                        msg.getString("fromPeerId"),
-                        msg.getJSONObject("sdp"),
-                        iceServers
-                    )
-                }
-                "ice-candidate" -> {
-                    webRtcManager.handleIncomingIce(
-                        msg.getString("fromPeerId"),
-                        msg.getJSONObject("candidate")
-                    )
-                }
-                "telemetry" -> {
-                    cameraBattery = msg.optInt("batteryPercent", -1)
-                    soundLevel = msg.optDouble("soundLevel", 0.0).toFloat()
-                    nightMode = msg.optBoolean("nightMode", nightMode)
-                }
-                "alert" -> {
-                    val kind = msg.optString("alertKind", "SOUND")
-                    if (kind == "MOTION") motionAlerts++ else soundAlerts++
-                    showLocalAlertNotification(context, kind)
-                }
-            }
+    val routeLabel = when (accessState) {
+        "pending" -> "Čeka se odobrenje vlasnika"
+        "blocked" -> "Uređaj je blokiran"
+        "rejected" -> "Pristup odbijen"
+        "revoked" -> "Pristup uklonjen"
+        "error" -> "Soba nije dostupna"
+        else -> when {
+            signalingStatus == SignalingStatus.SERVER_UNAVAILABLE -> "Server se pokreće..."
+            signalingStatus == SignalingStatus.CONNECTION_LOST -> "Veza prekinuta"
+            !telemetry.cameraOnline && accessState == "approved" -> "Kamera trenutno nije na mreži"
+            signalingStatus == SignalingStatus.RECONNECTING || stats.route == WebRtcConnectionRoute.RECONNECTING -> "Ponovno povezivanje..."
+            stats.route == WebRtcConnectionRoute.DIRECT_P2P || stats.route == WebRtcConnectionRoute.TURN_RELAY -> "Povezano · Pozadinski zvuk aktivan"
+            else -> "Povezivanje..."
         }
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            onFullscreenChange(false)
-            val sid = sessionId
-            if (sid != null) {
-                scope.launch {
-                    db.sleepSessionDao().update(
-                        SleepSessionEntity(
-                            id = sid,
-                            startTimeMillis = sessionStartMs,
-                            endTimeMillis = System.currentTimeMillis(),
-                            role = "PARENT",
-                            pairedDeviceName = device.deviceName,
-                            soundAlertsCount = soundAlerts,
-                            motionAlertsCount = motionAlerts
-                        )
-                    )
-                }
-            }
-            val audioMgr = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            audioMgr.mode = AudioManager.MODE_NORMAL
-            signalingClient.disconnect()
-            webRtcManager.release()
-        }
-    }
-
-    val routeLabel = when (stats.route) {
-        WebRtcConnectionRoute.DIRECT_P2P,
-        WebRtcConnectionRoute.TURN_RELAY -> "Veza sa bebom je aktivna"
-        WebRtcConnectionRoute.RECONNECTING -> "Ponovno povezivanje..."
-        else -> "Povezivanje sa bebom..."
-    }
-
-    val statusDotColor = when (stats.route) {
-        WebRtcConnectionRoute.DIRECT_P2P,
-        WebRtcConnectionRoute.TURN_RELAY -> colors.statusSuccess
-        WebRtcConnectionRoute.RECONNECTING -> colors.statusWarn
+    val statusDotColor = when {
+        accessState in listOf("blocked", "rejected", "revoked", "error") ||
+            signalingStatus == SignalingStatus.CONNECTION_LOST -> colors.statusError
+        accessState == "pending" ||
+            signalingStatus == SignalingStatus.RECONNECTING ||
+            signalingStatus == SignalingStatus.SERVER_UNAVAILABLE ||
+            stats.route == WebRtcConnectionRoute.RECONNECTING ||
+            (!telemetry.cameraOnline && accessState == "approved") -> colors.statusWarn
+        stats.route == WebRtcConnectionRoute.DIRECT_P2P || stats.route == WebRtcConnectionRoute.TURN_RELAY -> colors.statusSuccess
         else -> colors.accent
     }
 
-    val castEnabled = CastHelper.isCastAvailable(remoteConfig?.castAppId ?: "")
-    val otherTrusted = trustedDevices.filter {
-        it.deviceId != localDeviceId && !it.revoked && it.role != "CAMERA"
-    }
+    val castEnabled = accessState == "approved" && CastHelper.isCastAvailable(remoteConfig?.castAppId ?: "")
 
     Box(
         modifier = Modifier
@@ -288,7 +289,7 @@ fun ParentMonitorScreen(
                             .padding(horizontal = 16.dp, vertical = 10.dp)
                     }
                 ),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (!isFullscreen) {
                 Row(
@@ -314,10 +315,14 @@ fun ParentMonitorScreen(
                                 color = colors.textPrimary
                             )
                             Text(
-                                text = if (cameraBattery >= 0) {
-                                    "${device.deviceName} · Baterija kamere $cameraBattery%"
-                                } else {
-                                    "${device.deviceName} · Šifrovana privatna veza"
+                                text = buildString {
+                                    append(currentRoomName.ifBlank { device.roomName })
+                                    if (telemetry.batteryPercent >= 0) {
+                                        append(" · Baterija ${telemetry.batteryPercent}%")
+                                        if (telemetry.isCharging) append(" (punjenje)")
+                                    } else {
+                                        append(" · Šifrovana veza")
+                                    }
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textSecondary
@@ -325,22 +330,37 @@ fun ParentMonitorScreen(
                         }
                     }
 
-                    if (castEnabled) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { showStatusPanel = !showStatusPanel }) {
+                            Icon(
+                                Icons.Rounded.Info,
+                                contentDescription = "Status veze i uređaja",
+                                tint = if (showStatusPanel) colors.accent else colors.textPrimary
+                            )
+                        }
+                        IconButton(onClick = onOpenPreSleepCheck) {
+                            Icon(
+                                Icons.Rounded.NetworkCheck,
+                                contentDescription = "Test prije spavanja",
+                                tint = colors.textPrimary
+                            )
+                        }
+                        if (castEnabled) {
                             AndroidView(factory = { ctx -> CastHelper.buildMediaRouteButton(ctx) })
                             IconButton(onClick = {
                                 scope.launch {
                                     val res = BackendConfigClient.createCastSession(
                                         baseUrl = settings.resolveBackendBaseUrl(),
-                                        roomCode = device.roomCode,
-                                        authToken = device.authToken,
-                                        actorDeviceId = localDeviceId
+                                        roomId = currentRoomId,
+                                        roomName = currentRoomName,
+                                        actorDeviceId = localDeviceId,
+                                        actorSecret = localDeviceSecret
                                     )
                                     res.onSuccess { info ->
                                         CastHelper.sendStartCastCommand(
                                             context = context,
                                             sessionInfo = info,
-                                            cameraName = device.deviceName,
+                                            cameraName = currentRoomName,
                                             onStatus = { msg -> castStatus = msg }
                                         )
                                     }.onFailure { err ->
@@ -356,6 +376,133 @@ fun ParentMonitorScreen(
                             }
                         }
                     }
+                }
+
+                // Multi-room quick switcher if parent has multiple rooms
+                if (savedRooms.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        savedRooms.forEach { room ->
+                            val isSelected = (room.roomId.isNotBlank() && room.roomId == currentRoomId) ||
+                                room.roomName.equals(currentRoomName, ignoreCase = true)
+                            OutlinedButton(
+                                onClick = {
+                                    if (!isSelected) {
+                                        onSwitchRoom(room)
+                                        ParentMonitorForegroundService.startOrSwitchRoom(context, room)
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, if (isSelected) colors.accent else colors.cardBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (isSelected) colors.accentSoft else colors.cardSurface,
+                                    contentColor = colors.textPrimary
+                                )
+                            ) {
+                                Text(room.roomName, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+
+                // Active critical unacknowledged alert banner
+                if (unacknowledgedAlerts.isNotEmpty()) {
+                    val latest = unacknowledgedAlerts.last()
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = colors.cardSurfaceSoft),
+                        border = BorderStroke(1.dp, colors.statusError)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = colors.statusError)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(latest.title, fontWeight = FontWeight.SemiBold, color = colors.textPrimary, style = MaterialTheme.typography.bodySmall)
+                                Text(latest.body, color = colors.textSecondary, style = MaterialTheme.typography.labelSmall)
+                            }
+                            TextButton(onClick = {
+                                NotificationHelper.acknowledgeAlert(context, latest.eventId, latest.notificationId)
+                            }) {
+                                Text("Potvrdi", color = colors.accent)
+                            }
+                        }
+                    }
+                }
+
+                if (audioFocusInterrupted) {
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = colors.cardSurfaceSoft),
+                        border = BorderStroke(1.dp, colors.statusWarn)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Druga aplikacija ili poziv je privremeno preuzeo zvuk.",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { boundService?.restoreAudioFocus() }) {
+                                Text("Vrati zvuk", color = colors.accent)
+                            }
+                        }
+                    }
+                }
+
+                if (signalingStatus == SignalingStatus.CONNECTION_LOST || signalingStatus == SignalingStatus.SERVER_UNAVAILABLE) {
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = colors.cardSurfaceSoft),
+                        border = BorderStroke(1.dp, colors.statusWarn)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (signalingStatus == SignalingStatus.SERVER_UNAVAILABLE) {
+                                    "Server se budi iz mirovanja. Pokušavam automatski..."
+                                } else {
+                                    "Veza sa sobom je prekinuta."
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { boundService?.reconnectNow() }) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Poveži")
+                            }
+                        }
+                    }
+                }
+
+                if (showStatusPanel) {
+                    ConnectionStatusDetailCard(
+                        context = context,
+                        signalingStatus = signalingStatus,
+                        stats = stats,
+                        telemetry = telemetry,
+                        lastConnectedAtMillis = lastConnectedAtMillis,
+                        audioRouteLabel = audioRouteLabel
+                    )
                 }
 
                 castStatus?.let {
@@ -377,27 +524,29 @@ fun ParentMonitorScreen(
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     val track = remoteTrack
-                    if (track != null) {
-                        AndroidView(
-                            factory = { ctx ->
-                                SurfaceViewRenderer(ctx).apply {
-                                    init(webRtcManager.eglBase.eglBaseContext, null)
-                                    track.addSink(this)
-                                }
-                            },
-                            update = { renderer -> track.addSink(renderer) },
-                            onRelease = { renderer ->
-                                track.removeSink(renderer)
-                                renderer.release()
-                            },
+                    if (accessState == "approved" && track != null && boundService != null) {
+                        WebRtcVideoSurface(
+                            eglContext = boundService.webRtcManager.eglBase.eglBaseContext,
+                            videoTrack = track,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Text(
-                                text = "Čekanje slike sa kamere...",
+                                text = accessMessage
+                                    ?: if (!telemetry.cameraOnline && accessState == "approved") {
+                                        "Kamera u bebinoj sobi trenutno nije povezana."
+                                    } else {
+                                        "Čekanje slike sa kamere..."
+                                    },
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = SoftPastelBlue
+                                color = SoftPastelBlue,
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
@@ -425,12 +574,10 @@ fun ParentMonitorScreen(
                     colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
                     border = BorderStroke(1.dp, colors.cardBorder)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
+                    Column(modifier = Modifier.padding(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = {
-                                speakerMuted = !speakerMuted
-                                val audioMgr = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                                audioMgr.isSpeakerphoneOn = !speakerMuted
+                                boundService?.setSpeakerMuted(!speakerMuted)
                             }) {
                                 Icon(
                                     if (speakerMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
@@ -440,10 +587,7 @@ fun ParentMonitorScreen(
                             }
                             Slider(
                                 value = speakerVolume,
-                                onValueChange = {
-                                    speakerMuted = false
-                                    speakerVolume = it
-                                },
+                                onValueChange = { boundService?.setSpeakerVolume(it) },
                                 colors = SliderDefaults.colors(
                                     thumbColor = colors.accent,
                                     activeTrackColor = colors.accent,
@@ -451,6 +595,23 @@ fun ParentMonitorScreen(
                                 ),
                                 modifier = Modifier.weight(1f)
                             )
+                            OutlinedButton(
+                                onClick = { boundService?.toggleSpeakerphone() },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, colors.cardBorder)
+                            ) {
+                                Icon(
+                                    if (audioRouteLabel == "Bluetooth" || audioRouteLabel == "Slušalice") {
+                                        Icons.Rounded.Headphones
+                                    } else {
+                                        Icons.Rounded.VolumeUp
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(audioRouteLabel, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(4.dp))
@@ -458,19 +619,31 @@ fun ParentMonitorScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp)
+                                .height(48.dp)
                                 .background(
                                     if (isTalking) colors.buttonPrimaryBg else colors.accentSoft,
                                     RoundedCornerShape(16.dp)
                                 )
-                                .pointerInput(Unit) {
+                                .pointerInput(accessState) {
                                     detectTapGestures(
                                         onPress = {
+                                            if (accessState != "approved") return@detectTapGestures
+                                            val hasMic = ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.RECORD_AUDIO
+                                            ) == PackageManager.PERMISSION_GRANTED
+                                            if (!hasMic) {
+                                                talkbackMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                return@detectTapGestures
+                                            }
                                             isTalking = true
-                                            webRtcManager.setLocalAudioEnabled(true)
-                                            tryAwaitRelease()
-                                            isTalking = false
-                                            webRtcManager.setLocalAudioEnabled(false)
+                                            boundService?.setTalkToBaby(true)
+                                            try {
+                                                tryAwaitRelease()
+                                            } finally {
+                                                isTalking = false
+                                                boundService?.setTalkToBaby(false)
+                                            }
                                         }
                                     )
                                 },
@@ -498,43 +671,55 @@ fun ParentMonitorScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = {
-                            nightMode = !nightMode
-                            signalingClient.send(JSONObject().apply {
-                                put("type", "control")
-                                put("command", "NIGHT_MODE")
-                                put("enabled", nightMode)
-                            })
-                        },
+                        enabled = accessState == "approved",
+                        onClick = { boundService?.sendNightMode(!telemetry.nightMode) },
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, if (nightMode) colors.accent else colors.cardBorder),
+                        border = BorderStroke(1.dp, if (telemetry.nightMode) colors.accent else colors.cardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = if (nightMode) colors.accentSoft else colors.cardSurface,
+                            containerColor = if (telemetry.nightMode) colors.accentSoft else colors.cardSurface,
                             contentColor = colors.textPrimary
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp)
+                            .height(44.dp)
                     ) {
-                        Icon(Icons.Rounded.NightlightRound, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Noćni režim", maxLines = 1)
+                        Icon(Icons.Rounded.NightlightRound, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Noćni", maxLines = 1)
                     }
 
                     OutlinedButton(
+                        enabled = accessState == "approved",
+                        onClick = { showLullabyDialog = true },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (telemetry.lullabyPlaying || telemetry.lullabyPaused) colors.accent else colors.cardBorder
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (telemetry.lullabyPlaying || telemetry.lullabyPaused) colors.accentSoft else colors.cardSurface,
+                            contentColor = colors.textPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                    ) {
+                        Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Uspavanka", maxLines = 1)
+                    }
+
+                    OutlinedButton(
+                        enabled = accessState == "approved",
                         onClick = {
                             val next = when (selectedQuality) {
                                 VideoQualityPreset.AUTO -> VideoQualityPreset.HIGH
                                 VideoQualityPreset.HIGH -> VideoQualityPreset.MEDIUM
                                 VideoQualityPreset.MEDIUM -> VideoQualityPreset.LOW
                                 VideoQualityPreset.LOW -> VideoQualityPreset.AUTO
+                                VideoQualityPreset.BATTERY_SAVER -> VideoQualityPreset.AUTO
                             }
-                            selectedQuality = next
-                            signalingClient.send(JSONObject().apply {
-                                put("type", "control")
-                                put("command", "QUALITY")
-                                put("value", next.name)
-                            })
+                            boundService?.sendVideoQuality(next)
                         },
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, colors.cardBorder),
@@ -544,114 +729,320 @@ fun ParentMonitorScreen(
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp)
+                            .height(44.dp)
                     ) {
                         val label = when (selectedQuality) {
                             VideoQualityPreset.HIGH -> "Visok"
-                            VideoQualityPreset.MEDIUM -> "Srednji"
+                            VideoQualityPreset.MEDIUM -> "Sred."
                             VideoQualityPreset.LOW -> "Nizak"
+                            VideoQualityPreset.BATTERY_SAVER -> "Šted."
                             VideoQualityPreset.AUTO -> "Auto"
                         }
-                        Text("Slika: $label", maxLines = 1)
-                    }
-                }
-
-                if (otherTrusted.isNotEmpty()) {
-                    Card(
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                        border = BorderStroke(1.dp, colors.cardBorder)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(
-                                text = "Ostali povezani uređaji (${otherTrusted.size})",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.textSecondary
-                            )
-                            otherTrusted.take(2).forEach { td ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = td.deviceName,
-                                        modifier = Modifier.weight(1f),
-                                        color = colors.textPrimary,
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                    IconButton(onClick = {
-                                        signalingClient.send(
-                                            JSONObject()
-                                                .put("type", "revoke-device")
-                                                .put("targetDeviceId", td.deviceId)
-                                        )
-                                    }) {
-                                        Icon(
-                                            Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Ukloni",
-                                            tint = colors.statusError
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        Text(label, maxLines = 1)
                     }
                 }
 
                 Button(
-                    onClick = onDisconnect,
+                    onClick = {
+                        boundService?.stopMonitoringCleanly()
+                        onDisconnect()
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp),
+                        .height(48.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.statusError,
                         contentColor = PureWhite
                     )
                 ) {
-                    Text("Prekini vezu", fontWeight = FontWeight.SemiBold)
+                    Text("Zaustavi nadzor", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
     }
-}
 
-private fun parseTrustedList(msg: JSONObject): List<TrustedRoomDevice>? {
-    val arr = msg.optJSONArray("devices") ?: msg.optJSONArray("trustedDevices") ?: return null
-    val out = mutableListOf<TrustedRoomDevice>()
-    for (i in 0 until arr.length()) {
-        val obj = arr.getJSONObject(i)
-        out.add(
-            TrustedRoomDevice(
-                deviceId = obj.getString("deviceId"),
-                deviceName = obj.optString("deviceName", "Uređaj"),
-                role = obj.optString("role", "PARENT_MOBILE"),
-                online = obj.optBoolean("online", false),
-                revoked = obj.optBoolean("revoked", false)
-            )
+    if (showLullabyDialog) {
+        var draftVolume by remember(telemetry.lullabyVolume) { mutableFloatStateOf(telemetry.lullabyVolume) }
+        var draftTimerMinutes by remember { mutableIntStateOf(15) }
+        val isActiveOnCamera = telemetry.lullabyPlaying || telemetry.lullabyPaused
+
+        AlertDialog(
+            onDismissRequest = { showLullabyDialog = false },
+            containerColor = colors.cardSurface,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Uspavanka na kameri")
+                    if (isActiveOnCamera && telemetry.lullabyTimerRemainingSec > 0) {
+                        val m = telemetry.lullabyTimerRemainingSec / 60
+                        val s = telemetry.lullabyTimerRemainingSec % 60
+                        Text(
+                            text = "%02d:%02d".format(m, s),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.accent
+                        )
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = when {
+                            telemetry.lullabyPlaying -> "Trenutno svira u bebinoj sobi:"
+                            telemetry.lullabyPaused -> "Uspavanka je pauzirana:"
+                            else -> "Izaberite umirujući zvuk koji će svirati sa telefona u bebinoj sobi:"
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    LullabyPlayer.TRACKS.forEach { track ->
+                        val isTrackActive = isActiveOnCamera && telemetry.lullabyTrackId == track.id
+                        OutlinedButton(
+                            onClick = {
+                                boundService?.sendLullabyCommand(
+                                    action = "PLAY",
+                                    trackId = track.id,
+                                    volume = draftVolume,
+                                    timerMinutes = draftTimerMinutes
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isTrackActive) colors.accent else colors.cardBorder
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (isTrackActive) colors.accentSoft else Color.Transparent,
+                                contentColor = colors.textPrimary
+                            )
+                        ) {
+                            Text(track.title, color = colors.textPrimary)
+                        }
+                    }
+
+                    if (isActiveOnCamera) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    boundService?.sendLullabyCommand(
+                                        action = if (telemetry.lullabyPaused) "RESUME" else "PAUSE"
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.buttonPrimaryBg,
+                                    contentColor = colors.buttonPrimaryFg
+                                )
+                            ) {
+                                Icon(
+                                    if (telemetry.lullabyPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (telemetry.lullabyPaused) "Nastavi" else "Pauza")
+                            }
+                            Button(
+                                onClick = {
+                                    boundService?.sendLullabyCommand(action = "STOP")
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.statusError)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Stop,
+                                    contentDescription = null,
+                                    tint = PureWhite,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Zaustavi", color = PureWhite)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Jačina uspavanke u sobi: ${(draftVolume * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textPrimary
+                    )
+                    Slider(
+                        value = draftVolume,
+                        onValueChange = { draftVolume = it },
+                        onValueChangeFinished = {
+                            if (isActiveOnCamera) {
+                                boundService?.sendLullabyCommand(action = "VOLUME", volume = draftVolume)
+                            }
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = colors.accent,
+                            activeTrackColor = colors.accent,
+                            inactiveTrackColor = colors.accentSoft
+                        )
+                    )
+
+                    Text(
+                        text = "Tajmer gašenja:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textPrimary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(0 to "Stalno", 10 to "10m", 15 to "15m", 30 to "30m").forEach { (mins, lbl) ->
+                            val selected = draftTimerMinutes == mins
+                            OutlinedButton(
+                                onClick = {
+                                    draftTimerMinutes = mins
+                                    if (isActiveOnCamera) {
+                                        boundService?.sendLullabyCommand(action = "TIMER", timerMinutes = mins)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, if (selected) colors.accent else colors.cardBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (selected) colors.accentSoft else Color.Transparent,
+                                    contentColor = colors.textPrimary
+                                )
+                            ) {
+                                Text(lbl, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLullabyDialog = false }) {
+                    Text("Zatvori", color = colors.accent)
+                }
+            }
         )
     }
-    return out
+
+    if (showMicPermDialog) {
+        PermissionRequiredDialog(
+            title = "Mikrofon za govor sa bebom",
+            message = "Slušanje bebe radi i bez mikrofona. Dozvola za mikrofon je potrebna samo ako želite da koristite dugme „Govorite bebi”.",
+            permanentlyDenied = micPermPermanentlyDenied,
+            onRetryRequest = { talkbackMicLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+            onOpenSettings = { openAppSettings(context) },
+            onDismiss = { showMicPermDialog = false }
+        )
+    }
 }
 
-private fun showLocalAlertNotification(context: Context, kind: String) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+@Composable
+private fun ConnectionStatusDetailCard(
+    context: Context,
+    signalingStatus: SignalingStatus,
+    stats: WebRtcStatsSnapshot,
+    telemetry: ParentCameraTelemetry,
+    lastConnectedAtMillis: Long?,
+    audioRouteLabel: String
+) {
+    val colors = MakiTheme.colors
+    val net = EnvironmentSensors.getCurrentNetworkType(context)
+    val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = colors.cardSurfaceSoft),
+        border = BorderStroke(1.dp, colors.cardBorder)
     ) {
-        return
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "Status veze i uređaja",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
+            )
+            Text(
+                text = "Kamera: ${if (telemetry.cameraOnline) "Na mreži" else "Offline"} · Roditelj: ${
+                    when (signalingStatus) {
+                        SignalingStatus.CONNECTED -> "Povezano"
+                        SignalingStatus.CONNECTING -> "Povezivanje"
+                        SignalingStatus.RECONNECTING -> "Ponovno povezivanje"
+                        SignalingStatus.SERVER_UNAVAILABLE -> "Server se pokreće"
+                        SignalingStatus.CONNECTION_LOST -> "Veza prekinuta"
+                        SignalingStatus.DISCONNECTED -> "Odvezano"
+                    }
+                }",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textPrimary
+            )
+            Text(
+                text = "Internet: ${
+                    when (net) {
+                        NetworkTransportType.WIFI -> "Wi-Fi"
+                        NetworkTransportType.CELLULAR -> "Mobilni (4G/5G)"
+                        NetworkTransportType.OFFLINE -> "Nema interneta"
+                    }
+                } · Kvalitet veze: ${stats.quality.labelSr}",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary
+            )
+            Text(
+                text = buildString {
+                    append("WebRTC putanja: ")
+                    append(
+                        when (stats.route) {
+                            WebRtcConnectionRoute.DIRECT_P2P -> "Direktna P2P veza"
+                            WebRtcConnectionRoute.TURN_RELAY -> "TURN Relay"
+                            WebRtcConnectionRoute.RECONNECTING -> "Ponovno spajanje"
+                            WebRtcConnectionRoute.CONNECTING -> "Povezivanje"
+                            WebRtcConnectionRoute.DISCONNECTED -> "Prekinuto"
+                        }
+                    )
+                    stats.rttMs?.let { append(" · ${it}ms") }
+                    stats.bitrateKbps?.let { append(" · ${it} kbps") }
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    if (telemetry.batteryPercent in 1..20 && !telemetry.isCharging) Icons.Rounded.BatteryAlert else Icons.Rounded.BatteryChargingFull,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                    tint = if (telemetry.batteryPercent in 1..20 && !telemetry.isCharging) colors.statusError else colors.accent
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = buildString {
+                        append("Baterija kamere: ")
+                        append(if (telemetry.batteryPercent >= 0) "${telemetry.batteryPercent}%" else "nema podataka")
+                        if (telemetry.isCharging) append(" (na punjaču)")
+                        append(" · Režim: ${telemetry.batteryPreset}")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+            }
+            Text(
+                text = "Odobreni gledaoci: ${telemetry.approvedViewersCount} (${telemetry.onlineViewersCount} aktivno) · Zvuk: $audioRouteLabel" +
+                    (lastConnectedAtMillis?.let { " · Poslednja veza ${timeFmt.format(Date(it))}" } ?: ""),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary
+            )
+        }
     }
-    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    val (title, body) = when (kind) {
-        "CRY_DETECTED" -> "Zvuk u bebinoj sobi" to "Čuje se plač u bebinoj sobi."
-        "MOTION" -> "Pokret u bebinoj sobi" to "Beba se pomerila u krevecu."
-        else -> "Zvuk u bebinoj sobi" to "Zabeležen je jači zvuk u sobi."
-    }
-    val notif = NotificationCompat.Builder(context, MakiBabyApp.CHANNEL_ALERTS)
-        .setSmallIcon(R.drawable.ic_launcher_foreground)
-        .setContentTitle(title)
-        .setContentText(body)
-        .setPriority(NotificationCompat.PRIORITY_HIGH)
-        .setAutoCancel(true)
-        .build()
-    manager.notify((System.currentTimeMillis() % 10000).toInt(), notif)
 }

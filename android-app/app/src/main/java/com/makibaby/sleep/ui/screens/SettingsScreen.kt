@@ -1,6 +1,5 @@
 package com.makibaby.sleep.ui.screens
 
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
@@ -18,11 +17,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,6 +73,7 @@ fun SettingsScreen(
     rememberedRole: DeviceRole?,
     isTvDevice: Boolean,
     onBack: () -> Unit,
+    onOpenPreSleepCheck: () -> Unit = {},
     onOpenAdmin: () -> Unit
 ) {
     val context = LocalContext.current
@@ -81,7 +83,7 @@ fun SettingsScreen(
     var settings by remember { mutableStateOf(store.getSettings()) }
     var savedBanner by remember { mutableStateOf(false) }
 
-    val pm = remember { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
+    val pm = remember { context.getSystemService(android.content.Context.POWER_SERVICE) as PowerManager }
     val batteryOptimized = remember { !pm.isIgnoringBatteryOptimizations(context.packageName) }
 
     // Hidden Admin PIN state (5 taps on version footer)
@@ -139,6 +141,23 @@ fun SettingsScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                OutlinedButton(
+                    onClick = onOpenPreSleepCheck,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colors.cardSurfaceSoft,
+                        contentColor = colors.textPrimary
+                    )
+                ) {
+                    Icon(Icons.Rounded.NetworkCheck, contentDescription = null, tint = colors.accent)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Pokreni Test prije spavanja", fontWeight = FontWeight.SemiBold)
+                }
+
                 Card(
                     shape = RoundedCornerShape(24.dp),
                     colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
@@ -149,24 +168,19 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "Zvuk i pokret",
+                            text = "Lokalna detekcija zvuka i pokreta",
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary
                         )
+                        Text(
+                            text = "Radi isključivo lokalno na osnovu praga jačine zvuka i promene slike (bez AI-ja i bez garancije prepoznavanja svakog zvuka).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "Obaveštenja za zvuk",
-                                color = colors.textPrimary,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Switch(
-                                checked = settings.soundAlertsEnabled,
-                                onCheckedChange = { settings = settings.copy(soundAlertsEnabled = it) },
-                                colors = switchColors
-                            )
+                        SettingSwitchRow("Obaveštenja za zvuk iznad praga", settings.soundAlertsEnabled, switchColors) {
+                            settings = settings.copy(soundAlertsEnabled = it)
                         }
-
                         Text(
                             text = "Osetljivost zvuka: ${settings.soundSensitivity}%",
                             style = MaterialTheme.typography.labelMedium,
@@ -179,19 +193,9 @@ fun SettingsScreen(
                             colors = sliderColors
                         )
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "Obaveštenja za pokret",
-                                color = colors.textPrimary,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Switch(
-                                checked = settings.motionAlertsEnabled,
-                                onCheckedChange = { settings = settings.copy(motionAlertsEnabled = it) },
-                                colors = switchColors
-                            )
+                        SettingSwitchRow("Obaveštenja za pokret", settings.motionAlertsEnabled, switchColors) {
+                            settings = settings.copy(motionAlertsEnabled = it)
                         }
-
                         Text(
                             text = "Osetljivost pokreta: ${settings.motionSensitivity}%",
                             style = MaterialTheme.typography.labelMedium,
@@ -205,7 +209,7 @@ fun SettingsScreen(
                         )
 
                         Text(
-                            text = "Pauza između obaveštenja: ${settings.alertCooldownSeconds}s",
+                            text = "Pauza između obaveštenja (anti-spam): ${settings.alertCooldownSeconds}s",
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.textSecondary
                         )
@@ -216,30 +220,70 @@ fun SettingsScreen(
                             colors = sliderColors
                         )
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "Lokalno prepoznavanje plača",
-                                color = colors.textPrimary,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Switch(
-                                checked = settings.localCryDetectionEnabled,
-                                onCheckedChange = { settings = settings.copy(localCryDetectionEnabled = it) },
-                                colors = switchColors
-                            )
+                        SettingSwitchRow("Frekventna procena povišenog tona", settings.localCryDetectionEnabled, switchColors) {
+                            settings = settings.copy(localCryDetectionEnabled = it)
                         }
+                        SettingSwitchRow("Automatski zatamni ekran u štednji", settings.autoDimCameraScreen, switchColors) {
+                            settings = settings.copy(autoDimCameraScreen = it)
+                        }
+                    }
+                }
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "Automatski zatamni ekran kamere",
-                                color = colors.textPrimary,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Switch(
-                                checked = settings.autoDimCameraScreen,
-                                onCheckedChange = { settings = settings.copy(autoDimCameraScreen = it) },
-                                colors = switchColors
-                            )
+                // Pametna obaveštenja bez AI-ja (Task 4)
+                Card(
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+                    border = BorderStroke(1.dp, colors.cardBorder)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Pametna obaveštenja i potvrda alarma",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary
+                        )
+                        SettingSwitchRow("Kamera prekinula vezu", settings.alertCameraDisconnected, switchColors) {
+                            settings = settings.copy(alertCameraDisconnected = it)
+                        }
+                        SettingSwitchRow("Veza ponovo uspostavljena", settings.alertConnectionRestored, switchColors) {
+                            settings = settings.copy(alertConnectionRestored = it)
+                        }
+                        SettingSwitchRow("Niska baterija kamere", settings.alertLowBattery, switchColors) {
+                            settings = settings.copy(alertLowBattery = it)
+                        }
+                        Text(
+                            text = "Prag niske baterije: ${settings.lowBatteryThreshold}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textSecondary
+                        )
+                        Slider(
+                            value = settings.lowBatteryThreshold.toFloat(),
+                            onValueChange = { settings = settings.copy(lowBatteryThreshold = it.toInt()) },
+                            valueRange = 10f..40f,
+                            colors = sliderColors
+                        )
+                        SettingSwitchRow("Pozadinski zvuk prekinut", settings.alertAudioInterrupted, switchColors) {
+                            settings = settings.copy(alertAudioInterrupted = it)
+                        }
+                        SettingSwitchRow("Novi zahtev za gledanje (kamera)", settings.alertAccessRequests, switchColors) {
+                            settings = settings.copy(alertAccessRequests = it)
+                        }
+                        SettingSwitchRow("Novi uređaj povezan (kamera)", settings.alertViewerConnected, switchColors) {
+                            settings = settings.copy(alertViewerConnected = it)
+                        }
+                        SettingSwitchRow("Roditelj se odvezao (kamera)", settings.alertViewerLeft, switchColors) {
+                            settings = settings.copy(alertViewerLeft = it)
+                        }
+                        SettingSwitchRow("Zvuk obaveštenja", settings.alertSoundEnabled, switchColors) {
+                            settings = settings.copy(alertSoundEnabled = it)
+                        }
+                        SettingSwitchRow("Vibracija obaveštenja", settings.alertVibrationEnabled, switchColors) {
+                            settings = settings.copy(alertVibrationEnabled = it)
+                        }
+                        SettingSwitchRow("Ponavljaj nepotvrđene kritične alarme", settings.repeatUnacknowledgedAlerts, switchColors) {
+                            settings = settings.copy(repeatUnacknowledgedAlerts = it)
                         }
                     }
                 }
@@ -261,9 +305,9 @@ fun SettingsScreen(
                             )
                             Text(
                                 text = if (DeviceRoleDetector.isAggressiveBatteryOem()) {
-                                    "Da kamera ne bi stala kada zaključate ekran, isključite štednju baterije za MakiBaby Sleep."
+                                    "Da kamera ili roditeljski zvuk ne bi stali kada zaključate ekran, isključite štednju baterije za MakiBaby Sleep."
                                 } else {
-                                    "Omogućite neograničen rad u pozadini za telefon koji ostaje u bebinoj sobi."
+                                    "Omogućite neograničen rad u pozadini za pouzdan noćni nadzor."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
@@ -285,6 +329,33 @@ fun SettingsScreen(
                                 Text("Dozvoli rad u pozadini")
                             }
                         }
+                    }
+                }
+
+                // Privatnost i transparentnost (Task 10)
+                Card(
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = colors.cardSurfaceSoft),
+                    border = BorderStroke(1.dp, colors.cardBorder)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Privatnost i bezbednost",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "• Video i zvuk se nikada ne snimaju niti čuvaju u oblaku.\n" +
+                                "• Prenos je šifrovan putem WebRTC (DTLS-SRTP) veze.\n" +
+                                "• Aplikacija nema reklame, analitiku praćenja ni AI servise.\n" +
+                                "• Istorija spavanja i događaja ostaje isključivo lokalno u telefonu.\n" +
+                                "• Pristup sobi je zaštićen ručnim odobrenjem vlasnika kamere.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
                     }
                 }
 
@@ -444,6 +515,29 @@ fun SettingsScreen(
                     Text("Otkaži", color = colors.accent)
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    label: String,
+    checked: Boolean,
+    colors: androidx.compose.material3.SwitchColors,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val maki = MakiTheme.colors
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = label,
+            color = maki.textPrimary,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = colors
         )
     }
 }

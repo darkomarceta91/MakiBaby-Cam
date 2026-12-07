@@ -19,21 +19,44 @@ export type ConnectionRoute =
   | 'TURN_RELAY'
   | 'RECONNECTING';
 
+export interface CameraRoomIdentity {
+  roomId: string;
+  roomName: string;
+}
+
 export interface PairedDevice {
-  roomCode: string;
-  authToken: string;
+  roomId: string;
+  roomName: string;
   deviceName: string;
   pairedAt: number;
 }
 
-export interface TrustedRoomDevice {
+export interface RoomViewerDevice {
   deviceId: string;
   deviceName: string;
+  deviceType: string;
   role: DeviceRole | 'CAST_RECEIVER';
-  pairedAt: number;
-  lastSeen: number;
-  revoked: boolean;
   online: boolean;
+  watching: boolean;
+  connectedAt: number | null;
+  approvedAt: number;
+  lastSeen: number;
+}
+
+export interface PendingAccessRequest {
+  deviceId: string;
+  deviceName: string;
+  deviceType: string;
+  role: DeviceRole | 'CAST_RECEIVER';
+  requestedAt: number;
+}
+
+export interface BlockedRoomDevice {
+  deviceId: string;
+  deviceName: string;
+  deviceType: string;
+  role: DeviceRole | 'CAST_RECEIVER';
+  blockedAt: number;
 }
 
 export interface RemoteBackendConfig {

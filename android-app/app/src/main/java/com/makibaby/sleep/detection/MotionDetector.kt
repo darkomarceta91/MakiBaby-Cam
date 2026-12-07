@@ -25,10 +25,13 @@ class MotionDetector(
     @Volatile
     var cooldownSeconds: Int = 20
 
+    @Volatile
+    var analysisIntervalMs: Long = 250L
+
     fun analyzeI420(i420: VideoFrame.I420Buffer) {
         if (!enabled) return
         val now = System.currentTimeMillis()
-        if (now - lastAnalyzedMs < 250L) return
+        if (now - lastAnalyzedMs < analysisIntervalMs) return
         lastAnalyzedMs = now
 
         val buffer = i420.dataY

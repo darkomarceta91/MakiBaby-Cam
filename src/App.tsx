@@ -6,6 +6,7 @@ import {
   getRegisteredDeviceRole,
   getSettings,
   saveRegisteredDeviceRole,
+  updatePairedRoomName,
 } from './utils/storage';
 import { Header } from './components/Header';
 import { WelcomeView } from './components/WelcomeView';
@@ -26,6 +27,7 @@ export function App() {
   const [activeParentDevice, setActiveParentDevice] = useState<PairedDevice | null>(
     () => getPairedDevices()[0] ?? null
   );
+  const [pairingInitialTab, setPairingInitialTab] = useState<'camera' | 'parent'>('camera');
   const [settings, setSettings] = useState<MonitorSettings>(() => getSettings());
   const [adminToken, setAdminToken] = useState<string | null>(null);
 
@@ -34,7 +36,6 @@ export function App() {
     const role = getRegisteredDeviceRole();
     const devices = getPairedDevices();
     if (role === 'PARENT_MOBILE' && devices.length > 0) return 'parent';
-    if (role === 'PARENT_TV') return 'tv';
     return 'welcome';
   });
 
@@ -45,19 +46,20 @@ export function App() {
   }, [isNativeTv, view]);
 
   function handleStartCamera() {
-    if (rememberedRole === 'PARENT_TV' || isNativeTv) return;
+    if (isNativeTv) return;
     const saved = saveRegisteredDeviceRole('CAMERA');
     setRememberedRole(saved);
     setView('camera');
   }
 
   function handleStartParent(device?: PairedDevice) {
-    if (rememberedRole === 'PARENT_TV' || isNativeTv) {
+    if (isNativeTv) {
       setView('tv');
       return;
     }
     const target = device || savedDevices[0] || null;
     if (!target) {
+      setPairingInitialTab('parent');
       setView('pairing');
       return;
     }
@@ -67,10 +69,18 @@ export function App() {
     setView('parent');
   }
 
-  function handleStartTvMode() {
-    const saved = saveRegisteredDeviceRole('PARENT_TV');
-    setRememberedRole(saved);
-    setView('tv');
+  function handleRoomRenamed(roomId: string, newRoomName: string) {
+    const updated = updatePairedRoomName(roomId, newRoomName);
+    setSavedDevices(updated);
+    setActiveParentDevice((prev) =>
+      prev && prev.roomId === roomId
+        ? {
+            ...prev,
+            roomName: newRoomName,
+            deviceName: prev.deviceName === prev.roomName ? newRoomName : prev.deviceName,
+          }
+        : prev
+    );
   }
 
   return (
@@ -81,7 +91,14 @@ export function App() {
           : 'bg-[#F3F6FB] dark:bg-[#060B16] text-[#0B172A] dark:text-[#F1F5FB] pb-24 md:pb-8'
       }`}
     >
-      <Header currentView={view} lockedRole={rememberedRole} onNavigate={setView} />
+      <Header
+        currentView={view}
+        lockedRole={rememberedRole}
+        onNavigate={(next) => {
+          if (next === 'pairing') setPairingInitialTab('camera');
+          setView(next);
+        }}
+      />
 
       {view === 'welcome' && (
         <WelcomeView
@@ -89,13 +106,16 @@ export function App() {
           rememberedRole={rememberedRole}
           onStartCamera={handleStartCamera}
           onStartParent={handleStartParent}
-          onStartTvMode={handleStartTvMode}
-          onNavigate={setView}
+          onNavigate={(next) => {
+            if (next === 'pairing') setPairingInitialTab('camera');
+            setView(next);
+          }}
         />
       )}
 
       {view === 'pairing' && (
         <PairingView
+          initialTab={pairingInitialTab}
           savedDevices={savedDevices}
           onDevicesChanged={setSavedDevices}
           onConnectAsParent={(dev) => {
@@ -121,6 +141,7 @@ export function App() {
             setSavedDevices(getPairedDevices());
             setView('welcome');
           }}
+          onRoomRenamed={handleRoomRenamed}
         />
       )}
 
@@ -129,6 +150,7 @@ export function App() {
           savedDevices={savedDevices}
           settings={settings}
           isNativeTvLocked={isNativeTv}
+          onDevicesChanged={setSavedDevices}
           onExit={() => setView('welcome')}
         />
       )}

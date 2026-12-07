@@ -8,8 +8,8 @@ import com.google.zxing.qrcode.QRCodeWriter
 import org.json.JSONObject
 
 data class PairingQrPayload(
-    val roomCode: String,
-    val authToken: String,
+    val roomName: String,
+    val roomId: String = "",
     val deviceName: String,
     val signalingUrl: String = ""
 )
@@ -19,9 +19,11 @@ object QrCodeUtils {
     fun encodePayload(payload: PairingQrPayload): String {
         return JSONObject().apply {
             put("app", "makibaby-sleep")
-            put("v", 2)
-            put("roomCode", payload.roomCode)
-            put("authToken", payload.authToken)
+            put("v", 3)
+            put("roomName", payload.roomName)
+            if (payload.roomId.isNotBlank()) {
+                put("roomId", payload.roomId)
+            }
             put("deviceName", payload.deviceName)
             if (payload.signalingUrl.isNotBlank()) {
                 put("signalingUrl", payload.signalingUrl)
@@ -33,14 +35,13 @@ object QrCodeUtils {
         return try {
             val obj = JSONObject(raw)
             if (obj.optString("app") != "makibaby-sleep") return null
-            val roomCode = obj.getString("roomCode")
-            val authToken = obj.getString("authToken")
-            if (roomCode.isBlank() || authToken.length < 8) return null
+            val roomName = obj.optString("roomName", "").ifBlank { obj.optString("roomCode", "") }.trim()
+            if (roomName.length < 3) return null
             PairingQrPayload(
-                roomCode = roomCode,
-                authToken = authToken,
-                deviceName = obj.optString("deviceName", "Bebi kamera"),
-                signalingUrl = obj.optString("signalingUrl", "")
+                roomName = roomName,
+                roomId = obj.optString("roomId", "").trim(),
+                deviceName = obj.optString("deviceName", roomName).ifBlank { roomName },
+                signalingUrl = obj.optString("signalingUrl", "").trim()
             )
         } catch (_: Exception) {
             null

@@ -9,7 +9,11 @@ class MakiBabyApp : Application() {
 
     companion object {
         const val CHANNEL_CAMERA_SERVICE = "makibaby_camera_service"
+        const val CHANNEL_PARENT_SERVICE = "makibaby_parent_service"
         const val CHANNEL_ALERTS = "makibaby_alerts"
+        const val CHANNEL_ALERTS_SOUND_ONLY = "makibaby_alerts_sound_only"
+        const val CHANNEL_ALERTS_VIBRATE_ONLY = "makibaby_alerts_vibrate_only"
+        const val CHANNEL_ALERTS_SILENT = "makibaby_alerts_silent"
     }
 
     override fun onCreate() {
@@ -30,7 +34,16 @@ class MakiBabyApp : Application() {
                 setShowBadge(false)
             }
 
-            val alertsChannel = NotificationChannel(
+            val parentChannel = NotificationChannel(
+                CHANNEL_PARENT_SERVICE,
+                getString(R.string.notif_channel_parent_name),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = getString(R.string.notif_channel_parent_desc)
+                setShowBadge(false)
+            }
+
+            val alertsSoundVibrate = NotificationChannel(
                 CHANNEL_ALERTS,
                 getString(R.string.notif_channel_alerts_name),
                 NotificationManager.IMPORTANCE_HIGH
@@ -39,8 +52,41 @@ class MakiBabyApp : Application() {
                 enableVibration(true)
             }
 
+            val alertsSoundOnly = NotificationChannel(
+                CHANNEL_ALERTS_SOUND_ONLY,
+                getString(R.string.notif_channel_alerts_sound_only_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = getString(R.string.notif_channel_alerts_desc)
+                enableVibration(false)
+            }
+
+            val alertsVibrateOnly = NotificationChannel(
+                CHANNEL_ALERTS_VIBRATE_ONLY,
+                getString(R.string.notif_channel_alerts_vibrate_only_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = getString(R.string.notif_channel_alerts_desc)
+                setSound(null, null)
+                enableVibration(true)
+            }
+
+            val alertsSilent = NotificationChannel(
+                CHANNEL_ALERTS_SILENT,
+                getString(R.string.notif_channel_alerts_silent_name),
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = getString(R.string.notif_channel_alerts_desc)
+                setSound(null, null)
+                enableVibration(false)
+            }
+
             manager.createNotificationChannel(cameraChannel)
-            manager.createNotificationChannel(alertsChannel)
+            manager.createNotificationChannel(parentChannel)
+            manager.createNotificationChannel(alertsSoundVibrate)
+            manager.createNotificationChannel(alertsSoundOnly)
+            manager.createNotificationChannel(alertsVibrateOnly)
+            manager.createNotificationChannel(alertsSilent)
         }
     }
 }

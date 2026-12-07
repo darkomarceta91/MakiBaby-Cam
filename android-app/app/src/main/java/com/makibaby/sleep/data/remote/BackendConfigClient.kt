@@ -21,6 +21,13 @@ data class RemoteBackendConfig(
     val turnConfigured: Boolean
 )
 
+data class DeviceRegistrationResult(
+    val role: DeviceRole,
+    val status: String,
+    val roomId: String,
+    val roomName: String
+)
+
 data class CastSessionInfo(
     val castToken: String,
     val castSessionId: String,
@@ -33,6 +40,28 @@ data class AdminPinStatus(
     val pinConfigured: Boolean,
     val source: String
 )
+
+data class EphemeralIceBundle(
+    val iceServers: List<PeerConnection.IceServer>,
+    val fetchedAtMillis: Long,
+    val expiresInSec: Int,
+    val fromBackend: Boolean
+) {
+    fun needsRefresh(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        val elapsedSec = ((nowMillis - fetchedAtMillis) / 1000L).coerceAtLeast(0L)
+        if (!fromBackend) {
+            return elapsedSec >= 180L
+        }
+        val safeWindowSec = minOf((expiresInSec - 600).coerceAtLeast(60), (expiresInSec * 0.78).toInt().coerceAtLeast(60))
+        return elapsedSec >= safeWindowSec
+    }
+
+    fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (!fromBackend) return false
+        val elapsedSec = ((nowMillis - fetchedAtMillis) / 1000L).coerceAtLeast(0L)
+        return elapsedSec >= (expiresInSec - 30).coerceAtLeast(30)
+    }
+}
 
 object BackendConfigClient {
 
@@ -66,19 +95,22 @@ object BackendConfigClient {
         }.getOrNull()
     }
 
-    suspend fun fetchEphemeralIceServers(
+    suspend fun fetchEphemeralIceBundle(
         settings: MonitorSettings,
-        roomCode: String,
-        authToken: String,
-        deviceId: String
-    ): List<PeerConnection.IceServer> = withContext(Dispatchers.IO) {
+        roomId: String,
+        roomName: String,
+        deviceId: String,
+        deviceSecret: String
+    ): EphemeralIceBundle = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
         val baseUrl = settings.resolveBackendBaseUrl()
         val fetched = if (baseUrl.isNotBlank()) {
             runCatching {
                 val payload = JSONObject().apply {
-                    put("roomCode", roomCode)
-                    put("authToken", authToken)
+                    if (roomId.isNotBlank()) put("roomId", roomId)
+                    if (roomName.isNotBlank()) put("roomName", roomName)
                     put("deviceId", deviceId)
+                    put("deviceSecret", deviceSecret)
                 }
                 val req = Request.Builder()
                     .url("$baseUrl/api/ice-credentials")
@@ -89,6 +121,7 @@ object BackendConfigClient {
                     val body = resp.body?.string() ?: return@use null
                     val obj = JSONObject(body)
                     val arr = obj.optJSONArray("iceServers") ?: return@use null
+                    val expiresInSec = obj.optInt("expiresInSec", 3600).coerceAtLeast(60)
                     val servers = mutableListOf<PeerConnection.IceServer>()
                     for (i in 0 until arr.length()) {
                         val item = arr.getJSONObject(i)
@@ -113,7 +146,14 @@ object BackendConfigClient {
                             servers.add(builder.createIceServer())
                         }
                     }
-                    servers.takeIf { it.isNotEmpty() }
+                    servers.takeIf { it.isNotEmpty() }?.let { list ->
+                        EphemeralIceBundle(
+                            iceServers = list,
+                            fetchedAtMillis = now,
+                            expiresInSec = expiresInSec,
+                            fromBackend = true
+                        )
+                    }
                 }
             }.getOrNull()
         } else {
@@ -122,7 +162,6 @@ object BackendConfigClient {
 
         if (fetched != null) return@withContext fetched
 
-        // Fallback to admin-configured STUN/TURN or public Google STUN
         val fallback = mutableListOf(
             PeerConnection.IceServer.builder(settings.stunUrl.ifBlank { "stun:stun.l.google.com:19302" }).createIceServer(),
             PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer()
@@ -135,29 +174,54 @@ object BackendConfigClient {
                     .createIceServer()
             )
         }
-        fallback
+        EphemeralIceBundle(
+            iceServers = fallback,
+            fetchedAtMillis = now,
+            expiresInSec = 300,
+            fromBackend = false
+        )
+    }
+
+    suspend fun fetchEphemeralIceServers(
+        settings: MonitorSettings,
+        roomId: String,
+        roomName: String,
+        deviceId: String,
+        deviceSecret: String
+    ): List<PeerConnection.IceServer> {
+        return fetchEphemeralIceBundle(settings, roomId, roomName, deviceId, deviceSecret).iceServers
     }
 
     suspend fun registerDevice(
         baseUrl: String,
-        roomCode: String,
-        authToken: String,
+        roomId: String,
+        roomName: String,
         deviceId: String,
         deviceSecret: String,
         requestedRole: DeviceRole,
         deviceName: String,
         isTv: Boolean
-    ): Result<DeviceRole> = withContext(Dispatchers.IO) {
+    ): Result<DeviceRegistrationResult> = withContext(Dispatchers.IO) {
         val cleanBase = baseUrl.trim().trimEnd('/')
-        if (cleanBase.isBlank()) return@withContext Result.success(requestedRole)
+        if (cleanBase.isBlank()) {
+            return@withContext Result.success(
+                DeviceRegistrationResult(
+                    role = requestedRole,
+                    status = "pending",
+                    roomId = roomId,
+                    roomName = roomName
+                )
+            )
+        }
         runCatching {
             val payload = JSONObject().apply {
-                put("roomCode", roomCode)
-                put("authToken", authToken)
+                if (roomId.isNotBlank()) put("roomId", roomId)
+                put("roomName", roomName)
                 put("deviceId", deviceId)
                 put("deviceSecret", deviceSecret)
                 put("role", requestedRole.wireValue)
                 put("deviceName", deviceName)
+                put("deviceType", if (isTv) "ANDROID_TV" else "ANDROID_PHONE")
                 put("capabilities", JSONObject().put("isTv", isTv))
             }
             val req = Request.Builder()
@@ -168,26 +232,33 @@ object BackendConfigClient {
                 val text = resp.body?.string() ?: "{}"
                 val obj = JSONObject(text)
                 if (!resp.isSuccessful) {
-                    throw IllegalStateException(obj.optString("error", "Registracija uređaja nije uspela."))
+                    throw IllegalStateException(obj.optString("error", "Povezivanje sa sobom nije uspelo."))
                 }
-                DeviceRole.fromWire(obj.optString("role")) ?: requestedRole
+                DeviceRegistrationResult(
+                    role = DeviceRole.fromWire(obj.optString("role")) ?: requestedRole,
+                    status = obj.optString("status", "pending"),
+                    roomId = obj.optString("roomId", roomId),
+                    roomName = obj.optString("roomName", roomName)
+                )
             }
         }
     }
 
     suspend fun createCastSession(
         baseUrl: String,
-        roomCode: String,
-        authToken: String,
-        actorDeviceId: String
+        roomId: String,
+        roomName: String,
+        actorDeviceId: String,
+        actorSecret: String
     ): Result<CastSessionInfo> = withContext(Dispatchers.IO) {
         val cleanBase = baseUrl.trim().trimEnd('/')
         if (cleanBase.isBlank()) return@withContext Result.failure(IllegalStateException("Backend URL nije podešen."))
         runCatching {
             val payload = JSONObject().apply {
-                put("roomCode", roomCode)
-                put("authToken", authToken)
+                if (roomId.isNotBlank()) put("roomId", roomId)
+                put("roomName", roomName)
                 put("actorDeviceId", actorDeviceId)
+                put("actorSecret", actorSecret)
             }
             val req = Request.Builder()
                 .url("$cleanBase/api/cast/session")
@@ -201,7 +272,7 @@ object BackendConfigClient {
                 CastSessionInfo(
                     castToken = obj.getString("castToken"),
                     castSessionId = obj.getString("castSessionId"),
-                    roomCode = obj.getString("roomCode"),
+                    roomCode = obj.optString("roomName", obj.optString("roomCode", roomName)),
                     signalingWsUrl = obj.getString("signalingWsUrl"),
                     iceEndpoint = obj.getString("iceEndpoint")
                 )

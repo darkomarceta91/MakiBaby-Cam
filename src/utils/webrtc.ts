@@ -24,7 +24,7 @@ export async function fetchRemoteBackendConfig(): Promise<RemoteBackendConfig | 
 
 export async function fetchEphemeralIceServers(
   settings: MonitorSettings,
-  auth: { roomCode: string; authToken: string; deviceId: string }
+  auth: { roomId?: string; roomName: string; deviceId: string; deviceSecret: string }
 ): Promise<RTCIceServer[]> {
   try {
     const res = await fetch('/api/ice-credentials', {

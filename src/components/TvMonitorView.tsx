@@ -4,7 +4,11 @@ import { MonitorSettings, PairedDevice } from '../types/monitor';
 import {
   getOrCreateDeviceIdentity,
   getOrCreatePeerId,
+  removePairedDevice,
+  sanitizeRoomName,
+  savePairedDevice,
   saveRegisteredDeviceRole,
+  updatePairedRoomName,
 } from '../utils/storage';
 import { fetchEphemeralIceServers, getWebSocketUrl } from '../utils/webrtc';
 
@@ -12,6 +16,7 @@ interface TvMonitorViewProps {
   savedDevices: PairedDevice[];
   settings: MonitorSettings;
   isNativeTvLocked: boolean;
+  onDevicesChanged?: (devices: PairedDevice[]) => void;
   onExit: () => void;
 }
 
@@ -19,12 +24,18 @@ export const TvMonitorView: React.FC<TvMonitorViewProps> = ({
   savedDevices,
   settings,
   isNativeTvLocked,
+  onDevicesChanged,
   onExit,
 }) => {
   const [selectedDevice, setSelectedDevice] = useState<PairedDevice | null>(
     () => savedDevices[0] ?? null
   );
-  const [statusMessage, setStatusMessage] = useState('Povezivanje sa bebinoj kamerom...');
+  const [manualRoomName, setManualRoomName] = useState('');
+  const [showRoomForm, setShowRoomForm] = useState(() => savedDevices.length === 0);
+  const [joinError, setJoinError] = useState<string | null>(null);
+  const [joinBusy, setJoinBusy] = useState(false);
+
+  const [statusMessage, setStatusMessage] = useState('Povezivanje sa bebinom kamerom...');
   const [liveConnected, setLiveConnected] = useState(false);
   const [revokedReason, setRevokedReason] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
@@ -48,6 +59,54 @@ export const TvMonitorView: React.FC<TvMonitorViewProps> = ({
     }
   }, [muted]);
 
+  async function handleJoinRoomByName(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = sanitizeRoomName(manualRoomName);
+    if (clean.length < 3) {
+      setJoinError('Unesite naziv sobe (najmanje 3 znaka).');
+      return;
+    }
+    setJoinError(null);
+    setJoinBusy(true);
+    try {
+      const res = await fetch('/api/devices/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomName: clean,
+          deviceId: identity.deviceId,
+          deviceSecret: identity.deviceSecret,
+          role: 'PARENT_TV',
+          deviceName: 'Roditeljski TV',
+          deviceType: 'ANDROID_TV',
+          capabilities: { isTv: true },
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setJoinError(data.error || 'Soba nije pronađena ili je uređaj blokiran.');
+        setJoinBusy(false);
+        return;
+      }
+      const nextDev: PairedDevice = {
+        roomId: String(data.roomId || ''),
+        roomName: String(data.roomName || clean),
+        deviceName: String(data.roomName || clean),
+        pairedAt: Date.now(),
+      };
+      const updated = savePairedDevice(nextDev);
+      onDevicesChanged?.(updated);
+      setRevokedReason(null);
+      setSelectedDevice(nextDev);
+      setShowRoomForm(false);
+      setManualRoomName('');
+    } catch {
+      setJoinError('Veza sa serverom trenutno nije dostupna.');
+    } finally {
+      setJoinBusy(false);
+    }
+  }
+
   useEffect(() => {
     if (!selectedDevice) return;
     let active = true;
@@ -57,9 +116,10 @@ export const TvMonitorView: React.FC<TvMonitorViewProps> = ({
     async function ensureIce() {
       if (iceServersCache) return iceServersCache;
       iceServersCache = await fetchEphemeralIceServers(settings, {
-        roomCode: selectedDevice!.roomCode,
-        authToken: selectedDevice!.authToken,
+        roomId: selectedDevice!.roomId,
+        roomName: selectedDevice!.roomName,
         deviceId: identity.deviceId,
+        deviceSecret: identity.deviceSecret,
       });
       return iceServersCache;
     }
@@ -111,6 +171,7 @@ export const TvMonitorView: React.FC<TvMonitorViewProps> = ({
     function connect() {
       if (!active) return;
       setLiveConnected(false);
+      setRevokedReason(null);
       setStatusMessage('Povezivanje...');
       const ws = new WebSocket(getWebSocketUrl(settings.signalingUrl));
       wsRef.current = ws;
@@ -118,20 +179,24 @@ export const TvMonitorView: React.FC<TvMonitorViewProps> = ({
       ws.onopen = () => {
         sendWs({
           type: 'join',
-          roomCode: selectedDevice!.roomCode,
-          authToken: selectedDevice!.authToken,
+          roomId: selectedDevice!.roomId,
+          roomName: selectedDevice!.roomName,
           role: 'PARENT_TV',
           peerId,
           deviceId: identity.deviceId,
           deviceSecret: identity.deviceSecret,
           deviceName: 'Roditeljski TV',
+          deviceType: 'ANDROID_TV',
           capabilities: { isTv: true },
         });
       };
 
       ws.onmessage = async (ev) => {
         const msg = JSON.parse(ev.data);
-        if (msg.type === 'joined') {
+        if (msg.type === 'access-pending') {
+          setStatusMessage('Čeka se odobrenje vlasnika sobe na kameri...');
+        } else if (msg.type === 'joined' || msg.type === 'access-approved') {
+          await ensureIce();
           if (msg.cameraOnline) {
             setStatusMessage('Uspostavljanje slike...');
             sendWs({ type: 'request-offer' });
@@ -143,11 +208,27 @@ export const TvMonitorView: React.FC<TvMonitorViewProps> = ({
         } else if (msg.type === 'camera-offline') {
           setLiveConnected(false);
           setStatusMessage('Kamera u sobi trenutno nije aktivna');
-        } else if (msg.type === 'device-revoked' || msg.type === 'room-closed') {
-          setRevokedReason(msg.message || 'Pristup ovom TV uređaju je uklonjen.');
+        } else if (msg.type === 'room-renamed' && msg.roomName) {
+          const newName = String(msg.roomName);
+          const updated = updatePairedRoomName(String(msg.roomId || selectedDevice!.roomId), newName);
+          onDevicesChanged?.(updated);
+          setSelectedDevice((prev) => (prev ? { ...prev, roomName: newName, deviceName: newName } : prev));
+        } else if (
+          msg.type === 'device-revoked' ||
+          msg.type === 'device-blocked' ||
+          msg.type === 'access-rejected' ||
+          msg.type === 'room-closed'
+        ) {
+          setRevokedReason(String(msg.message || msg.reason || 'Pristup ovom TV uređaju je uklonjen.'));
           setLiveConnected(false);
           active = false;
+          if (msg.type === 'device-blocked' || msg.type === 'device-revoked' || msg.type === 'access-rejected') {
+            const updated = removePairedDevice(selectedDevice!.roomId || selectedDevice!.roomName);
+            onDevicesChanged?.(updated);
+          }
           ws.close();
+        } else if (msg.type === 'error') {
+          setStatusMessage(String(msg.message || 'Greška u povezivanju.'));
         } else if (msg.type === 'offer') {
           const pc = await setupPc();
           await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
@@ -159,12 +240,23 @@ export const TvMonitorView: React.FC<TvMonitorViewProps> = ({
         }
       };
 
-      ws.onclose = () => {
-        if (active) {
+      ws.onclose = (ev) => {
+        if (!active) return;
+        if (ev.code === 4003 || ev.code === 4004 || ev.code === 4005) {
+          active = false;
           setLiveConnected(false);
-          setStatusMessage('Ponovno povezivanje...');
-          reconnectTimer = window.setTimeout(connect, 3500);
+          setRevokedReason(
+            ev.code === 4004
+              ? 'Ovaj TV uređaj je blokiran od strane vlasnika sobe.'
+              : ev.code === 4005
+                ? 'Vlasnik sobe je odbio zahtev za pristup.'
+                : 'Pristup ovom TV uređaju je uklonjen.'
+          );
+          return;
         }
+        setLiveConnected(false);
+        setStatusMessage('Ponovno povezivanje...');
+        reconnectTimer = window.setTimeout(connect, 3500);
       };
     }
 
@@ -176,7 +268,7 @@ export const TvMonitorView: React.FC<TvMonitorViewProps> = ({
       pcRef.current?.close();
       wsRef.current?.close();
     };
-  }, [selectedDevice?.roomCode, identity.deviceId, identity.deviceSecret, peerId, settings.signalingUrl]);
+  }, [selectedDevice?.roomId, selectedDevice?.roomName, identity.deviceId, identity.deviceSecret, peerId, settings.signalingUrl]);
 
   return (
     <main className="min-h-screen w-full bg-[#090E1A] text-[#FAF8F4] flex flex-col p-6 lg:p-10">
@@ -202,7 +294,7 @@ export const TvMonitorView: React.FC<TvMonitorViewProps> = ({
               </h1>
             </div>
             <p className="mt-1 text-sm lg:text-base text-[#94A3B8]">
-              {selectedDevice ? selectedDevice.deviceName : 'Nema povezanih kamera'}
+              {selectedDevice ? selectedDevice.roomName : 'Izaberite sobu'}
               <span aria-hidden="true"> · </span>
               <span className={liveConnected ? 'text-emerald-400 font-semibold' : 'text-[#A8C7FA]'}>
                 {revokedReason || statusMessage}
@@ -211,26 +303,37 @@ export const TvMonitorView: React.FC<TvMonitorViewProps> = ({
           </div>
         </div>
 
-        {/* Remote-friendly large focusable TV buttons (no mic/settings/admin!) */}
+        {/* Remote-friendly large focusable TV buttons (strictly view-only, no camera/mic/viewer management) */}
         <div className="flex flex-wrap items-center gap-3">
           {savedDevices.length > 1 && (
             <div className="flex items-center gap-2 rounded-2xl bg-[#1E293B] p-1.5">
               {savedDevices.map((dev) => (
                 <button
-                  key={dev.roomCode}
+                  key={dev.roomId || dev.roomName}
                   type="button"
-                  onClick={() => setSelectedDevice(dev)}
+                  onClick={() => {
+                    setSelectedDevice(dev);
+                    setShowRoomForm(false);
+                  }}
                   className={`rounded-xl px-4 py-2.5 text-sm font-semibold focus:ring-4 focus:ring-[#A8C7FA] ${
-                    selectedDevice?.roomCode === dev.roomCode
+                    (selectedDevice?.roomId || selectedDevice?.roomName) === (dev.roomId || dev.roomName)
                       ? 'bg-[#A8C7FA] text-[#0F172A]'
                       : 'text-[#FAF8F4] hover:bg-white/10'
                   }`}
                 >
-                  {dev.deviceName}
+                  {dev.roomName}
                 </button>
               ))}
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={() => setShowRoomForm((v) => !v)}
+            className="inline-flex items-center gap-2 rounded-2xl bg-[#1E293B] px-5 py-3 text-sm font-semibold text-[#FAF8F4] focus:ring-4 focus:ring-[#A8C7FA] min-h-[48px]"
+          >
+            {showRoomForm ? 'Zatvori unos' : 'Druga soba'}
+          </button>
 
           <button
             type="button"
@@ -257,7 +360,7 @@ export const TvMonitorView: React.FC<TvMonitorViewProps> = ({
         ref={stageRef}
         className="relative flex-1 min-h-[420px] overflow-hidden rounded-3xl bg-black ring-1 ring-white/10 flex items-center justify-center"
       >
-        {selectedDevice ? (
+        {selectedDevice && !showRoomForm ? (
           <>
             <video ref={videoRef} playsInline autoPlay muted className="h-full w-full object-contain" />
             {!liveConnected && (
@@ -272,14 +375,30 @@ export const TvMonitorView: React.FC<TvMonitorViewProps> = ({
             )}
           </>
         ) : (
-          <div className="px-8 text-center">
+          <form onSubmit={handleJoinRoomByName} className="w-full max-w-md px-8 py-10 text-center space-y-4">
             <p className="font-display text-2xl font-bold text-[#F5EFE6]">
-              Nema povezane bebi kamere
+              Pridružite se sobi sa TV-a
             </p>
-            <p className="mt-2 text-base text-[#94A3B8]">
-              Najpre povežite kameru sa telefona roditelja kako bi se pojavila na TV ekranu.
+            <p className="text-sm text-[#94A3B8]">
+              Unesite samo naziv sobe. Kamera u bebinoj sobi će odobriti ovaj TV uređaj.
             </p>
-          </div>
+            <input
+              type="text"
+              value={manualRoomName}
+              onChange={(e) => setManualRoomName(e.target.value)}
+              placeholder="npr. SOBA-4K9P2M ili Lukina soba"
+              autoFocus
+              className="w-full rounded-2xl border border-white/15 bg-[#1E293B] px-4 py-3.5 text-base text-white focus:outline-none focus:ring-4 focus:ring-[#A8C7FA]"
+            />
+            {joinError && <p className="text-sm text-rose-400">{joinError}</p>}
+            <button
+              type="submit"
+              disabled={joinBusy}
+              className="w-full rounded-2xl bg-[#A8C7FA] py-3.5 text-base font-bold text-[#0F172A] focus:ring-4 focus:ring-white disabled:opacity-60"
+            >
+              {joinBusy ? 'Povezivanje...' : 'Zatraži pristup'}
+            </button>
+          </form>
         )}
       </div>
     </main>

@@ -13,21 +13,32 @@ import {
   QrCode,
   MonitorSmartphone,
   ShieldCheck,
+  ShieldAlert,
+  Ban,
+  Check,
+  X,
+  Pencil,
   Trash2,
   Tv,
   Smartphone,
+  Cast,
+  Globe,
 } from 'lucide-react';
 import {
+  BlockedRoomDevice,
   MonitorSettings,
+  PendingAccessRequest,
   QualityPreset,
+  RoomViewerDevice,
   SleepSession,
-  TrustedRoomDevice,
 } from '../types/monitor';
 import {
-  getOrCreateCameraCredentials,
+  getOrCreateCameraRoom,
   getOrCreateDeviceIdentity,
   getOrCreatePeerId,
   readBatteryInfo,
+  renameCameraRoom,
+  sanitizeRoomName,
   upsertSleepSession,
 } from '../utils/storage';
 import { LocalMotionAnalyzer, LocalSoundAnalyzer } from '../utils/audioMotion';
@@ -45,12 +56,38 @@ interface CameraViewProps {
   onExit: () => void;
 }
 
+function formatDeviceTypeLabel(deviceType: string, role: string): string {
+  const t = deviceType.toUpperCase();
+  if (role === 'CAST_RECEIVER' || t.includes('CAST')) return 'Google Cast';
+  if (role === 'PARENT_TV' || t.includes('TV')) return 'Android TV';
+  if (t.includes('WEB') || t.includes('BROWSER')) return 'Web pregledač';
+  return 'Android telefon';
+}
+
+function renderDeviceIcon(role: string, deviceType: string) {
+  const t = deviceType.toUpperCase();
+  if (role === 'CAST_RECEIVER' || t.includes('CAST')) {
+    return <Cast className="h-4 w-4 text-[#A8C7FA] shrink-0" />;
+  }
+  if (role === 'PARENT_TV' || t.includes('TV')) {
+    return <Tv className="h-4 w-4 text-[#A8C7FA] shrink-0" />;
+  }
+  if (t.includes('WEB') || t.includes('BROWSER')) {
+    return <Globe className="h-4 w-4 text-[#A8C7FA] shrink-0" />;
+  }
+  return <Smartphone className="h-4 w-4 text-[#A8C7FA] shrink-0" />;
+}
+
 export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
-  const [creds] = useState(() => getOrCreateCameraCredentials());
+  const [room, setRoom] = useState(() => getOrCreateCameraRoom());
   const [peerId] = useState(() => getOrCreatePeerId());
   const [identity] = useState(() => getOrCreateDeviceIdentity());
   const [qrUrl, setQrUrl] = useState('');
   const [showQrModal, setShowQrModal] = useState(false);
+
+  const [showRenameModal, setShowRenameModal] = useState(false);
+  const [renameInput, setRenameInput] = useState(room.roomName);
+  const [roomActionError, setRoomActionError] = useState<string | null>(null);
 
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [portraitMode, setPortraitMode] = useState(false);
@@ -64,7 +101,9 @@ export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
   const [motionLevel, setMotionLevel] = useState(0);
   const [cryingPattern, setCryingPattern] = useState(false);
   const [connectedParents, setConnectedParents] = useState<string[]>([]);
-  const [trustedDevices, setTrustedDevices] = useState<TrustedRoomDevice[]>([]);
+  const [connectedViewers, setConnectedViewers] = useState<RoomViewerDevice[]>([]);
+  const [pendingRequests, setPendingRequests] = useState<PendingAccessRequest[]>([]);
+  const [blockedDevices, setBlockedDevices] = useState<BlockedRoomDevice[]>([]);
   const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'reconnecting'>('connecting');
   const [mediaActive, setMediaActive] = useState(false);
   const [batteryPercent, setBatteryPercent] = useState<number | null>(null);
@@ -82,6 +121,8 @@ export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
   const prevBytesMapRef = useRef<Map<string, { bytes: number; ts: number }>>(new Map());
   const reconnectTimerRef = useRef<number | null>(null);
   const unmountedRef = useRef(false);
+  const roomRef = useRef(room);
+  roomRef.current = room;
 
   const soundAnalyzerRef = useRef<LocalSoundAnalyzer | null>(null);
   const motionAnalyzerRef = useRef<LocalMotionAnalyzer | null>(null);
@@ -92,7 +133,7 @@ export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
     startTime: Date.now(),
     endTime: null,
     role: 'camera',
-    deviceName: `Kamera (${creds.roomCode})`,
+    deviceName: `Kamera (${room.roomName})`,
     soundAlerts: 0,
     motionAlerts: 0,
     interruptions: 0,
@@ -108,17 +149,17 @@ export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
   const motionLevelRef = useRef(0);
   const cryingRef = useRef(false);
 
-  // Generate QR code for simple pairing
+  // Generate passwordless QR code for room entry
   useEffect(() => {
     const payload = JSON.stringify({
       app: 'makibaby-sleep',
-      v: 2,
-      roomCode: creds.roomCode,
-      authToken: creds.authToken,
-      deviceName: 'Bebi kamera',
+      v: 3,
+      roomId: room.roomId,
+      roomName: room.roomName,
+      deviceName: room.roomName,
     });
     QRCode.toDataURL(payload, { width: 220, margin: 1 }).then(setQrUrl).catch(() => {});
-  }, [creds]);
+  }, [room.roomId, room.roomName]);
 
   // Screen Wake Lock
   useEffect(() => {
@@ -371,11 +412,35 @@ export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
     });
   }
 
+  function approveViewer(targetDeviceId: string) {
+    sendWs({ type: 'approve-viewer', targetDeviceId });
+  }
+
+  function rejectViewer(targetDeviceId: string) {
+    sendWs({ type: 'reject-viewer', targetDeviceId });
+  }
+
   function revokeTrustedDevice(targetDeviceId: string) {
-    sendWs({
-      type: 'revoke-device',
-      targetDeviceId,
-    });
+    sendWs({ type: 'revoke-device', targetDeviceId });
+  }
+
+  function blockDevice(targetDeviceId: string) {
+    sendWs({ type: 'block-device', targetDeviceId });
+  }
+
+  function unblockDevice(targetDeviceId: string) {
+    sendWs({ type: 'unblock-device', targetDeviceId });
+  }
+
+  function submitRenameRoom(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = sanitizeRoomName(renameInput);
+    if (clean.length < 3) {
+      setRoomActionError('Naziv sobe mora imati najmanje 3 znaka.');
+      return;
+    }
+    setRoomActionError(null);
+    sendWs({ type: 'rename-room', newRoomName: clean });
   }
 
   // Signaling & Multi-Parent Connection
@@ -385,10 +450,12 @@ export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
 
     async function ensureIceServers(): Promise<RTCIceServer[]> {
       if (iceServersRef.current) return iceServersRef.current;
+      const curRoom = roomRef.current;
       const servers = await fetchEphemeralIceServers(settingsRef.current, {
-        roomCode: creds.roomCode,
-        authToken: creds.authToken,
+        roomId: curRoom.roomId,
+        roomName: curRoom.roomName,
         deviceId: identity.deviceId,
+        deviceSecret: identity.deviceSecret,
       });
       iceServersRef.current = servers;
       return servers;
@@ -405,7 +472,6 @@ export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
           wsEndpoint = remote.signalingWsUrl;
         }
       }
-      await ensureIceServers();
 
       if (unmountedRef.current) return;
       const ws = new WebSocket(wsEndpoint);
@@ -414,14 +480,16 @@ export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
       ws.onopen = () => {
         attempt = 0;
         setWsStatus('connected');
+        const curRoom = roomRef.current;
         sendWs({
           type: 'join',
-          roomCode: creds.roomCode,
-          authToken: creds.authToken,
+          roomId: curRoom.roomId,
+          roomName: curRoom.roomName,
           role: 'CAMERA',
           peerId,
           deviceId: identity.deviceId,
           deviceSecret: identity.deviceSecret,
+          deviceType: 'CAMERA_DEVICE',
           capabilities: { isTv: false },
           deviceName: 'Bebi kamera',
         });
@@ -430,18 +498,48 @@ export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
       ws.onmessage = async (event) => {
         const msg = JSON.parse(event.data);
         if (msg.type === 'joined') {
+          if (msg.roomName) {
+            const updated = renameCameraRoom(String(msg.roomName));
+            setRoom(updated);
+            sessionRef.current.deviceName = `Kamera (${updated.roomName})`;
+          }
+          await ensureIceServers();
           const parents: Array<{ peerId: string }> = msg.parents || [];
           setConnectedParents(parents.map((p) => p.peerId));
-          if (Array.isArray(msg.trustedDevices)) {
-            setTrustedDevices(msg.trustedDevices);
+          if (Array.isArray(msg.connectedViewers)) {
+            setConnectedViewers(msg.connectedViewers);
+          }
+          if (Array.isArray(msg.pendingRequests)) {
+            setPendingRequests(msg.pendingRequests);
+          }
+          if (Array.isArray(msg.blockedDevices)) {
+            setBlockedDevices(msg.blockedDevices);
           }
           for (const p of parents) {
             await createOfferForParent(p.peerId);
           }
-        } else if (msg.type === 'trusted-devices') {
-          if (Array.isArray(msg.devices)) {
-            setTrustedDevices(msg.devices);
+        } else if (msg.type === 'room-devices') {
+          if (Array.isArray(msg.connectedViewers)) setConnectedViewers(msg.connectedViewers);
+          if (Array.isArray(msg.pendingRequests)) setPendingRequests(msg.pendingRequests);
+          if (Array.isArray(msg.blockedDevices)) setBlockedDevices(msg.blockedDevices);
+          if (msg.roomName) {
+            const updated = renameCameraRoom(String(msg.roomName));
+            setRoom(updated);
           }
+        } else if (msg.type === 'access-request' && msg.request) {
+          const req = msg.request as PendingAccessRequest;
+          setPendingRequests((prev) => [
+            req,
+            ...prev.filter((p) => p.deviceId !== req.deviceId),
+          ]);
+        } else if (msg.type === 'room-renamed' && msg.roomName) {
+          const updated = renameCameraRoom(String(msg.roomName));
+          setRoom(updated);
+          sessionRef.current.deviceName = `Kamera (${updated.roomName})`;
+          setShowRenameModal(false);
+          setRoomActionError(null);
+        } else if (msg.type === 'error') {
+          if (msg.message) setRoomActionError(String(msg.message));
         } else if (msg.type === 'parent-joined') {
           const pid = String(msg.parentPeerId);
           setConnectedParents((prev) => (prev.includes(pid) ? prev : [...prev, pid]));
@@ -582,18 +680,14 @@ export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
       peerConnsRef.current.clear();
       wsRef.current?.close();
     };
-  }, [creds.roomCode, creds.authToken, peerId, identity.deviceId, identity.deviceSecret]);
+  }, [room.roomId, peerId, identity.deviceId, identity.deviceSecret]);
 
   const statusText =
     connectedParents.length > 0 && mediaActive
       ? `Povezano sa roditeljima (${connectedParents.length})`
       : wsStatus === 'reconnecting'
         ? 'Ponovno povezivanje...'
-        : 'Kamera je spremna — čeka roditelja';
-
-  const otherTrustedDevices = trustedDevices.filter(
-    (d) => d.deviceId !== identity.deviceId && !d.revoked
-  );
+        : 'Kamera je spremna — čeka gledaoce';
 
   return (
     <main className="min-h-screen md:min-h-[calc(100vh-64px)] bg-[#0F172A] text-[#FAF8F4] px-4 py-6 sm:px-6">
@@ -613,7 +707,7 @@ export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
               <h1 className="font-display text-lg font-bold text-[#F5EFE6]">{statusText}</h1>
             </div>
             <p className="mt-1 text-xs text-[#94A3B8]">
-              Kod sobe: <span className="font-mono text-[#F5EFE6]">{creds.roomCode}</span>
+              Soba: <span className="font-semibold text-[#F5EFE6]">{room.roomName}</span>
               {batteryPercent !== null && ` · Baterija ${batteryPercent}%`}
               <span aria-hidden="true"> · </span>
               Šifrovana privatna veza
@@ -623,11 +717,23 @@ export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
+              onClick={() => {
+                setRenameInput(room.roomName);
+                setRoomActionError(null);
+                setShowRenameModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F172A] px-3.5 py-2 text-xs font-semibold text-[#F5EFE6] ring-1 ring-white/15 hover:bg-[#0F172A]/80 min-h-[40px]"
+            >
+              <Pencil className="h-3.5 w-3.5 text-[#A8C7FA]" />
+              Preimenuj
+            </button>
+            <button
+              type="button"
               onClick={() => setShowQrModal((v) => !v)}
               className="inline-flex items-center gap-2 rounded-xl bg-[#0F172A] px-3.5 py-2 text-xs font-semibold text-[#F5EFE6] ring-1 ring-white/15 hover:bg-[#0F172A]/80 min-h-[40px]"
             >
               <QrCode className="h-4 w-4 text-[#A8C7FA]" />
-              Prikaži QR kod
+              QR kod
             </button>
             <button
               type="button"
@@ -640,15 +746,21 @@ export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
           </div>
         </div>
 
+        {roomActionError && (
+          <div className="rounded-2xl bg-rose-950/80 px-4 py-3 text-xs text-rose-100 ring-1 ring-rose-500/40">
+            {roomActionError}
+          </div>
+        )}
+
         {showQrModal && (
           <div className="flex flex-wrap items-center gap-6 rounded-2xl bg-white p-5 text-[#0F172A]">
-            {qrUrl && <img src={qrUrl} alt="QR kod za povezivanje" className="h-36 w-36 rounded-lg" />}
+            {qrUrl && <img src={qrUrl} alt="QR kod sobe" className="h-36 w-36 rounded-lg" />}
             <div className="space-y-1.5 text-sm">
               <p className="font-bold">Skenirajte sa roditeljskog telefona</p>
               <p className="text-xs text-[#475569]">
-                Otvorite MakiBaby Sleep na drugom telefonu i izaberite „Poveži uređaje”.
+                Novi uređaji traže pristup, a vi ih ovde jednim dodirom odobravate ili odbijate.
               </p>
-              <p className="font-mono text-xs text-[#0F172A]">Kod sobe: {creds.roomCode}</p>
+              <p className="font-semibold text-xs text-[#0F172A]">Naziv sobe: {room.roomName}</p>
             </div>
           </div>
         )}
@@ -677,6 +789,161 @@ export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
           </div>
 
           <div className="lg:col-span-4 space-y-4">
+            {/* Zahtevi za gledanje */}
+            {pendingRequests.length > 0 && (
+              <div className="rounded-2xl bg-[#162749] p-4 ring-1 ring-[#6FA6FF]/50 space-y-3">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#F5EFE6]">
+                  <ShieldAlert className="h-4 w-4 text-amber-400 shrink-0" />
+                  Zahtevi za gledanje ({pendingRequests.length})
+                </div>
+                <div className="space-y-2.5">
+                  {pendingRequests.map((req) => (
+                    <div
+                      key={req.deviceId}
+                      className="rounded-xl bg-[#0F172A] p-3 space-y-2.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {renderDeviceIcon(req.role, req.deviceType)}
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-[#F5EFE6]">{req.deviceName}</p>
+                            <p className="text-[11px] text-[#94A3B8]">
+                              {formatDeviceTypeLabel(req.deviceType, req.role)} · Čeka odobrenje
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => approveViewer(req.deviceId)}
+                          className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          Odobri
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => rejectViewer(req.deviceId)}
+                          className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-rose-700/80 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-600"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          Odbij
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Ko gleda / Povezani uređaji */}
+            <div className="rounded-2xl bg-[#1E293B] p-4 space-y-3">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#F5EFE6]">
+                <span className="inline-flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-[#A8C7FA]" />
+                  Ko gleda / Povezani uređaji ({connectedViewers.length})
+                </span>
+              </div>
+
+              {connectedViewers.length === 0 ? (
+                <p className="text-xs text-[#94A3B8]">
+                  Trenutno nema odobrenih roditeljskih uređaja za ovu sobu.
+                </p>
+              ) : (
+                <div className="space-y-2.5 max-h-64 overflow-y-auto pr-0.5">
+                  {connectedViewers.map((dev) => {
+                    const timeLabel = dev.connectedAt
+                      ? new Date(dev.connectedAt).toLocaleTimeString('sr-Latn', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })
+                      : new Date(dev.lastSeen).toLocaleTimeString('sr-Latn', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        });
+                    return (
+                      <div
+                        key={dev.deviceId}
+                        className="rounded-xl bg-[#0F172A] p-3 space-y-2 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            {renderDeviceIcon(dev.role, dev.deviceType)}
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-[#F5EFE6]">
+                                {dev.deviceName}
+                              </p>
+                              <p className="text-[11px] text-[#94A3B8]">
+                                {formatDeviceTypeLabel(dev.deviceType, dev.role)} ·{' '}
+                                <span
+                                  className={
+                                    dev.watching || dev.online
+                                      ? 'text-emerald-400 font-medium'
+                                      : 'text-[#64748B]'
+                                  }
+                                >
+                                  {dev.watching || dev.online ? 'Gleda uživo' : 'Nije na mreži'}
+                                </span>{' '}
+                                · {timeLabel}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => revokeTrustedDevice(dev.deviceId)}
+                            className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-[#1E293B] px-2.5 py-1.5 text-[11px] font-semibold text-[#CBD5E1] hover:bg-[#334155]"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Ukloni
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => blockDevice(dev.deviceId)}
+                            className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-rose-900/70 px-2.5 py-1.5 text-[11px] font-semibold text-rose-100 hover:bg-rose-800"
+                          >
+                            <Ban className="h-3 w-3" />
+                            Blokiraj
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {blockedDevices.length > 0 && (
+                <div className="border-t border-white/10 pt-3 space-y-2">
+                  <p className="text-[11px] font-semibold text-rose-300">
+                    Blokirani uređaji ({blockedDevices.length})
+                  </p>
+                  {blockedDevices.map((b) => (
+                    <div
+                      key={b.deviceId}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-rose-950/35 px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-medium text-rose-100">{b.deviceName}</p>
+                        <p className="text-[11px] text-rose-300/80">
+                          {formatDeviceTypeLabel(b.deviceType, b.role)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => unblockDevice(b.deviceId)}
+                        className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/20 shrink-0"
+                      >
+                        Odblokiraj
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {/* Zvuk & Pokret Meters */}
             <div className="rounded-2xl bg-[#1E293B] p-5 space-y-4">
               <div>
@@ -798,44 +1065,48 @@ export const CameraView: React.FC<CameraViewProps> = ({ settings, onExit }) => {
                 Zatamni ekran radi uštede baterije
               </button>
             </div>
-
-            {/* Povezani roditeljski uređaji + 1-tap opoziv pristupa */}
-            {otherTrustedDevices.length > 0 && (
-              <div className="rounded-2xl bg-[#1E293B] p-4 space-y-2.5">
-                <div className="flex items-center gap-2 text-xs font-semibold text-[#F5EFE6]">
-                  <ShieldCheck className="h-4 w-4 text-[#A8C7FA]" />
-                  Uređaji sa pristupom ({otherTrustedDevices.length})
-                </div>
-                <div className="space-y-2">
-                  {otherTrustedDevices.map((dev) => (
-                    <div
-                      key={dev.deviceId}
-                      className="flex items-center justify-between gap-2 rounded-xl bg-[#0F172A] px-3 py-2 text-xs"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        {dev.role === 'PARENT_TV' ? (
-                          <Tv className="h-3.5 w-3.5 text-[#A8C7FA] shrink-0" />
-                        ) : (
-                          <Smartphone className="h-3.5 w-3.5 text-[#A8C7FA] shrink-0" />
-                        )}
-                        <span className="truncate text-[#F5EFE6]">{dev.deviceName}</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => revokeTrustedDevice(dev.deviceId)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-rose-900/60 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-800 shrink-0"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        Ukloni
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
         </div>
       </div>
+
+      {/* Rename Room Modal */}
+      {showRenameModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={submitRenameRoom}
+            className="w-full max-w-sm rounded-3xl bg-[#1E293B] p-6 ring-1 ring-white/15 space-y-4"
+          >
+            <h2 className="font-display text-lg font-bold text-[#F5EFE6]">Preimenuj sobu</h2>
+            <p className="text-xs text-[#94A3B8]">
+              Roditelji će odmah videti novi naziv sobe bez ponovnog odobravanja.
+            </p>
+            <input
+              type="text"
+              value={renameInput}
+              onChange={(e) => setRenameInput(e.target.value)}
+              maxLength={48}
+              autoFocus
+              className="w-full rounded-xl border border-white/15 bg-[#0F172A] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:ring-2 focus:ring-[#A8C7FA]"
+            />
+            {roomActionError && <p className="text-xs text-rose-400">{roomActionError}</p>}
+            <div className="flex gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowRenameModal(false)}
+                className="flex-1 rounded-xl bg-[#0F172A] py-2.5 text-xs font-semibold text-[#CBD5E1]"
+              >
+                Otkaži
+              </button>
+              <button
+                type="submit"
+                className="flex-1 rounded-xl bg-[#A8C7FA] py-2.5 text-xs font-semibold text-[#0F172A]"
+              >
+                Sačuvaj
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Dimmed Battery-Saver Overlay */}
       {screenDimmed && (

@@ -15,21 +15,51 @@ import java.util.UUID
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
+data class CameraRoomIdentity(
+    val roomId: String,
+    val roomName: String
+)
+
 data class PairedDevice(
-    val roomCode: String,
-    val authToken: String,
+    val roomId: String,
+    val roomName: String,
     val deviceName: String,
     val role: String,
     val pairedAtMillis: Long
 )
 
-data class TrustedRoomDevice(
+data class RoomViewerDevice(
     val deviceId: String,
     val deviceName: String,
+    val deviceType: String,
     val role: String,
     val online: Boolean,
-    val revoked: Boolean
+    val watching: Boolean,
+    val connectedAtMillis: Long?,
+    val lastSeenMillis: Long
 )
+
+data class PendingAccessRequest(
+    val deviceId: String,
+    val deviceName: String,
+    val deviceType: String,
+    val role: String,
+    val requestedAtMillis: Long
+)
+
+data class BlockedRoomDevice(
+    val deviceId: String,
+    val deviceName: String,
+    val deviceType: String,
+    val role: String,
+    val blockedAtMillis: Long
+)
+
+enum class CameraPowerPreset(val labelSr: String, val descSr: String) {
+    NORMAL("Normalan rad", "Puni kvalitet slike i standardno osvežavanje"),
+    BATTERY_SAVER("Štednja baterije", "Niža rezolucija i FPS, prigušen ekran, aktivan zvuk"),
+    WEAK_INTERNET("Slaba internet veza", "Smanjen protok videa, prioritet na stabilnom zvuku")
+}
 
 data class MonitorSettings(
     val signalingUrl: String = "",
@@ -44,7 +74,21 @@ data class MonitorSettings(
     val motionAlertsEnabled: Boolean = true,
     val localCryDetectionEnabled: Boolean = true,
     val autoDimCameraScreen: Boolean = true,
-    val defaultQuality: String = "AUTO"
+    val defaultQuality: String = "AUTO",
+    val cameraPreset: String = CameraPowerPreset.NORMAL.name,
+    val lowBatteryThreshold: Int = 20,
+    val alertCameraDisconnected: Boolean = true,
+    val alertConnectionRestored: Boolean = true,
+    val alertLowBattery: Boolean = true,
+    val alertViewerLeft: Boolean = true,
+    val alertAccessRequests: Boolean = true,
+    val alertViewerConnected: Boolean = true,
+    val alertAudioInterrupted: Boolean = true,
+    val alertSoundEnabled: Boolean = true,
+    val alertVibrationEnabled: Boolean = true,
+    val repeatUnacknowledgedAlerts: Boolean = true,
+    val repeatAlertIntervalSeconds: Int = 45,
+    val onboardingCompleted: Boolean = false
 ) {
     fun effectiveSignalingUrl(): String {
         val override = signalingUrl.trim()
@@ -83,6 +127,11 @@ data class MonitorSettings(
         return turnUrl.trim().isNotBlank() &&
             turnUsername.trim().isNotBlank() &&
             turnPassword.trim().isNotBlank()
+    }
+
+    fun resolveCameraPreset(): CameraPowerPreset {
+        return runCatching { CameraPowerPreset.valueOf(cameraPreset) }
+            .getOrDefault(CameraPowerPreset.NORMAL)
     }
 }
 
@@ -172,12 +221,15 @@ class SecureDeviceStore(private val context: Context) {
 
     fun getRegisteredRole(): DeviceRole? {
         if (DeviceRoleDetector.isTvDevice(context)) return DeviceRole.PARENT_TV
-        return DeviceRole.fromWire(prefs.getString("registered_device_role", null))
+        val saved = DeviceRole.fromWire(prefs.getString("registered_device_role", null))
+        return if (saved == DeviceRole.PARENT_TV) null else saved
     }
 
     fun saveRegisteredRole(role: DeviceRole): DeviceRole {
-        val finalRole = if (DeviceRoleDetector.isTvDevice(context) || getRegisteredRole() == DeviceRole.PARENT_TV) {
+        val finalRole = if (DeviceRoleDetector.isTvDevice(context)) {
             DeviceRole.PARENT_TV
+        } else if (role == DeviceRole.PARENT_TV) {
+            DeviceRole.PARENT_MOBILE
         } else {
             role
         }
@@ -190,26 +242,53 @@ class SecureDeviceStore(private val context: Context) {
         prefs.edit().remove("registered_device_role").apply()
     }
 
-    fun getOrCreateCameraCredentials(): Pair<String, String> {
-        val code = prefs.getString("camera_room_code", null)
-        val token = prefs.getString("camera_auth_token", null)
-        if (code != null && token != null) return code to token
-        return rotateCameraCredentials()
+    fun getExistingCameraRoomOrNull(): CameraRoomIdentity? {
+        val roomId = prefs.getString("camera_room_id", null)?.takeIf { it.isNotBlank() } ?: return null
+        val roomName = (prefs.getString("camera_room_name", null)
+            ?: prefs.getString("camera_room_code", null))?.takeIf { it.isNotBlank() } ?: return null
+        return CameraRoomIdentity(roomId = roomId, roomName = roomName)
     }
 
-    fun rotateCameraCredentials(): Pair<String, String> {
+    fun getOrCreateCameraRoom(): CameraRoomIdentity {
+        val roomId = prefs.getString("camera_room_id", null)?.takeIf { it.isNotBlank() }
+        val roomName = (prefs.getString("camera_room_name", null)
+            ?: prefs.getString("camera_room_code", null))?.takeIf { it.isNotBlank() }
+        if (roomId != null && roomName != null) {
+            return CameraRoomIdentity(roomId = roomId, roomName = roomName)
+        }
+        if (roomName != null) {
+            val newId = UUID.randomUUID().toString()
+            prefs.edit()
+                .putString("camera_room_id", newId)
+                .putString("camera_room_name", roomName)
+                .apply()
+            return CameraRoomIdentity(roomId = newId, roomName = roomName)
+        }
+        return rotateCameraRoom()
+    }
+
+    fun renameCameraRoom(newName: String): CameraRoomIdentity {
+        val sanitized = newName.trim().replace("\\s+".toRegex(), " ").take(48)
+        val current = getOrCreateCameraRoom()
+        if (sanitized.length < 3) return current
+        prefs.edit()
+            .putString("camera_room_id", current.roomId)
+            .putString("camera_room_name", sanitized)
+            .apply()
+        return current.copy(roomName = sanitized)
+    }
+
+    fun rotateCameraRoom(): CameraRoomIdentity {
         val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         val random = SecureRandom()
-        val codeSuffix = (1..6).map { chars[random.nextInt(chars.length)] }.joinToString("")
-        val roomCode = "MAKI-$codeSuffix"
-        val tokenBytes = ByteArray(24)
-        random.nextBytes(tokenBytes)
-        val authToken = tokenBytes.joinToString("") { "%02x".format(it) }
+        val suffix = (1..6).map { chars[random.nextInt(chars.length)] }.joinToString("")
+        val roomId = UUID.randomUUID().toString()
+        val roomName = "SOBA-$suffix"
         prefs.edit()
-            .putString("camera_room_code", roomCode)
-            .putString("camera_auth_token", authToken)
+            .putString("camera_room_id", roomId)
+            .putString("camera_room_name", roomName)
             .apply()
-        return roomCode to authToken
+        return CameraRoomIdentity(roomId = roomId, roomName = roomName)
     }
 
     fun getPairedDevices(): List<PairedDevice> {
@@ -218,11 +297,13 @@ class SecureDeviceStore(private val context: Context) {
         val list = mutableListOf<PairedDevice>()
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)
+            val roomName = obj.optString("roomName", "").ifBlank { obj.optString("roomCode", "") }
+            if (roomName.isBlank()) continue
             list.add(
                 PairedDevice(
-                    roomCode = obj.getString("roomCode"),
-                    authToken = obj.getString("authToken"),
-                    deviceName = obj.optString("deviceName", "Bebi kamera"),
+                    roomId = obj.optString("roomId", ""),
+                    roomName = roomName,
+                    deviceName = obj.optString("deviceName", roomName),
                     role = obj.optString("role", "CAMERA"),
                     pairedAtMillis = obj.optLong("pairedAtMillis", System.currentTimeMillis())
                 )
@@ -232,34 +313,55 @@ class SecureDeviceStore(private val context: Context) {
     }
 
     fun savePairedDevice(device: PairedDevice) {
-        val current = getPairedDevices().filterNot { it.roomCode == device.roomCode }.toMutableList()
+        val current = getPairedDevices().filterNot {
+            (device.roomId.isNotBlank() && it.roomId == device.roomId) ||
+                it.roomName.equals(device.roomName, ignoreCase = true)
+        }.toMutableList()
         current.add(0, device)
-        val arr = JSONArray()
-        current.forEach { d ->
-            arr.put(
-                JSONObject().apply {
-                    put("roomCode", d.roomCode)
-                    put("authToken", d.authToken)
-                    put("deviceName", d.deviceName)
-                    put("role", d.role)
-                    put("pairedAtMillis", d.pairedAtMillis)
-                }
-            )
-        }
+        writePairedDevices(current)
         prefs.edit()
-            .putString("paired_devices_json", arr.toString())
-            .putString("last_active_room", device.roomCode)
+            .putString("last_active_room", device.roomName)
+            .putString("last_active_room_id", device.roomId)
             .apply()
     }
 
-    fun removePairedDevice(roomCode: String) {
-        val updated = getPairedDevices().filterNot { it.roomCode == roomCode }
+    fun setLastActiveRoom(roomId: String, roomName: String) {
+        prefs.edit()
+            .putString("last_active_room", roomName)
+            .putString("last_active_room_id", roomId)
+            .apply()
+    }
+
+    fun updatePairedRoomName(roomId: String, newRoomName: String) {
+        val current = getPairedDevices().map { d ->
+            if ((roomId.isNotBlank() && d.roomId == roomId)) {
+                d.copy(roomName = newRoomName, deviceName = newRoomName)
+            } else {
+                d
+            }
+        }
+        writePairedDevices(current)
+        prefs.edit()
+            .putString("last_active_room", newRoomName)
+            .putString("last_active_room_id", roomId)
+            .apply()
+    }
+
+    fun removePairedDevice(roomNameOrId: String) {
+        val updated = getPairedDevices().filterNot {
+            it.roomName.equals(roomNameOrId, ignoreCase = true) ||
+                (it.roomId.isNotBlank() && it.roomId == roomNameOrId)
+        }
+        writePairedDevices(updated)
+    }
+
+    private fun writePairedDevices(list: List<PairedDevice>) {
         val arr = JSONArray()
-        updated.forEach { d ->
+        list.forEach { d ->
             arr.put(
                 JSONObject().apply {
-                    put("roomCode", d.roomCode)
-                    put("authToken", d.authToken)
+                    put("roomId", d.roomId)
+                    put("roomName", d.roomName)
                     put("deviceName", d.deviceName)
                     put("role", d.role)
                     put("pairedAtMillis", d.pairedAtMillis)
@@ -269,7 +371,8 @@ class SecureDeviceStore(private val context: Context) {
         prefs.edit().putString("paired_devices_json", arr.toString()).apply()
     }
 
-    fun getLastActiveRoomCode(): String? = prefs.getString("last_active_room", null)
+    fun getLastActiveRoomName(): String? = prefs.getString("last_active_room", null)
+    fun getLastActiveRoomId(): String? = prefs.getString("last_active_room_id", null)
 
     fun saveSettings(settings: MonitorSettings) {
         prefs.edit()
@@ -286,6 +389,20 @@ class SecureDeviceStore(private val context: Context) {
             .putBoolean("local_cry_detection", settings.localCryDetectionEnabled)
             .putBoolean("auto_dim_camera", settings.autoDimCameraScreen)
             .putString("default_quality", settings.defaultQuality)
+            .putString("camera_preset", settings.cameraPreset)
+            .putInt("low_battery_threshold", settings.lowBatteryThreshold.coerceIn(10, 40))
+            .putBoolean("alert_camera_disconnected", settings.alertCameraDisconnected)
+            .putBoolean("alert_connection_restored", settings.alertConnectionRestored)
+            .putBoolean("alert_low_battery", settings.alertLowBattery)
+            .putBoolean("alert_viewer_left", settings.alertViewerLeft)
+            .putBoolean("alert_access_requests", settings.alertAccessRequests)
+            .putBoolean("alert_viewer_connected", settings.alertViewerConnected)
+            .putBoolean("alert_audio_interrupted", settings.alertAudioInterrupted)
+            .putBoolean("alert_sound_enabled", settings.alertSoundEnabled)
+            .putBoolean("alert_vibration_enabled", settings.alertVibrationEnabled)
+            .putBoolean("repeat_unacknowledged_alerts", settings.repeatUnacknowledgedAlerts)
+            .putInt("repeat_alert_interval", settings.repeatAlertIntervalSeconds.coerceIn(20, 180))
+            .putBoolean("onboarding_completed", settings.onboardingCompleted)
             .apply()
     }
 
@@ -303,7 +420,21 @@ class SecureDeviceStore(private val context: Context) {
             motionAlertsEnabled = prefs.getBoolean("motion_alerts_enabled", true),
             localCryDetectionEnabled = prefs.getBoolean("local_cry_detection", true),
             autoDimCameraScreen = prefs.getBoolean("auto_dim_camera", true),
-            defaultQuality = prefs.getString("default_quality", "AUTO") ?: "AUTO"
+            defaultQuality = prefs.getString("default_quality", "AUTO") ?: "AUTO",
+            cameraPreset = prefs.getString("camera_preset", CameraPowerPreset.NORMAL.name) ?: CameraPowerPreset.NORMAL.name,
+            lowBatteryThreshold = prefs.getInt("low_battery_threshold", 20),
+            alertCameraDisconnected = prefs.getBoolean("alert_camera_disconnected", true),
+            alertConnectionRestored = prefs.getBoolean("alert_connection_restored", true),
+            alertLowBattery = prefs.getBoolean("alert_low_battery", true),
+            alertViewerLeft = prefs.getBoolean("alert_viewer_left", true),
+            alertAccessRequests = prefs.getBoolean("alert_access_requests", true),
+            alertViewerConnected = prefs.getBoolean("alert_viewer_connected", true),
+            alertAudioInterrupted = prefs.getBoolean("alert_audio_interrupted", true),
+            alertSoundEnabled = prefs.getBoolean("alert_sound_enabled", true),
+            alertVibrationEnabled = prefs.getBoolean("alert_vibration_enabled", true),
+            repeatUnacknowledgedAlerts = prefs.getBoolean("repeat_unacknowledged_alerts", true),
+            repeatAlertIntervalSeconds = prefs.getInt("repeat_alert_interval", 45),
+            onboardingCompleted = prefs.getBoolean("onboarding_completed", false)
         )
     }
 

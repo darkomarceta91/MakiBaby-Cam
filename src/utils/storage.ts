@@ -1,4 +1,10 @@
-import { DeviceRole, MonitorSettings, PairedDevice, SleepSession } from '../types/monitor';
+import {
+  CameraRoomIdentity,
+  DeviceRole,
+  MonitorSettings,
+  PairedDevice,
+  SleepSession,
+} from '../types/monitor';
 
 const KEYS = {
   PEER_ID: 'makibaby_peer_id',
@@ -31,6 +37,29 @@ function randomHex(bytes: number): string {
   const arr = new Uint8Array(bytes);
   crypto.getRandomValues(arr);
   return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function generateUuid(): string {
+  return crypto.randomUUID ? crypto.randomUUID() : `room-${Date.now()}-${randomHex(8)}`;
+}
+
+export function normalizeRoomKey(name: string): string {
+  return name.trim().replace(/\s+/g, ' ').toUpperCase();
+}
+
+export function sanitizeRoomName(name: string): string {
+  return name.trim().replace(/\s+/g, ' ').slice(0, 48);
+}
+
+export function generateCameraRoomName(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let suffix = '';
+  const arr = new Uint8Array(6);
+  crypto.getRandomValues(arr);
+  for (let i = 0; i < 6; i++) {
+    suffix += chars[arr[i] % chars.length];
+  }
+  return `SOBA-${suffix}`;
 }
 
 export function getOrCreatePeerId(): string {
@@ -66,19 +95,23 @@ export function detectBrowserTvCapabilities(): { isTv: boolean } {
 export function getRegisteredDeviceRole(): DeviceRole | null {
   if (detectBrowserTvCapabilities().isTv) return 'PARENT_TV';
   const stored = localStorage.getItem(KEYS.REGISTERED_ROLE);
-  if (stored === 'CAMERA' || stored === 'PARENT_MOBILE' || stored === 'PARENT_TV') {
+  if (stored === 'CAMERA' || stored === 'PARENT_MOBILE') {
     return stored;
+  }
+  if (stored === 'PARENT_TV') {
+    localStorage.removeItem(KEYS.REGISTERED_ROLE);
   }
   return null;
 }
 
 export function saveRegisteredDeviceRole(role: DeviceRole): DeviceRole {
-  const lockedRole: DeviceRole =
-    detectBrowserTvCapabilities().isTv || getRegisteredDeviceRole() === 'PARENT_TV'
-      ? 'PARENT_TV'
+  const effectiveRole: DeviceRole = detectBrowserTvCapabilities().isTv
+    ? 'PARENT_TV'
+    : role === 'PARENT_TV'
+      ? 'PARENT_MOBILE'
       : role;
-  localStorage.setItem(KEYS.REGISTERED_ROLE, lockedRole);
-  return lockedRole;
+  localStorage.setItem(KEYS.REGISTERED_ROLE, effectiveRole);
+  return effectiveRole;
 }
 
 export function clearRegisteredDeviceRole(): void {
@@ -86,30 +119,46 @@ export function clearRegisteredDeviceRole(): void {
   localStorage.removeItem(KEYS.REGISTERED_ROLE);
 }
 
-export function generateCameraCredentials(): { roomCode: string; authToken: string } {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let suffix = '';
-  const arr = new Uint8Array(6);
-  crypto.getRandomValues(arr);
-  for (let i = 0; i < 6; i++) {
-    suffix += chars[arr[i] % chars.length];
-  }
-  const creds = { roomCode: `MAKI-${suffix}`, authToken: randomHex(16) };
-  localStorage.setItem(KEYS.CAMERA_CREDS, JSON.stringify(creds));
-  return creds;
+export function rotateCameraRoom(): CameraRoomIdentity {
+  const room: CameraRoomIdentity = {
+    roomId: generateUuid(),
+    roomName: generateCameraRoomName(),
+  };
+  localStorage.setItem(KEYS.CAMERA_CREDS, JSON.stringify(room));
+  return room;
 }
 
-export function getOrCreateCameraCredentials(): { roomCode: string; authToken: string } {
+export function getOrCreateCameraRoom(): CameraRoomIdentity {
   try {
     const raw = localStorage.getItem(KEYS.CAMERA_CREDS);
     if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed.roomCode && parsed.authToken) return parsed;
+      const parsed = JSON.parse(raw) as Partial<CameraRoomIdentity & { roomCode?: string }>;
+      const name = sanitizeRoomName(parsed.roomName || parsed.roomCode || '');
+      if (name.length >= 3) {
+        const room: CameraRoomIdentity = {
+          roomId: parsed.roomId && String(parsed.roomId).trim() ? String(parsed.roomId).trim() : generateUuid(),
+          roomName: name,
+        };
+        localStorage.setItem(KEYS.CAMERA_CREDS, JSON.stringify(room));
+        return room;
+      }
     }
   } catch {
     // regenerate below
   }
-  return generateCameraCredentials();
+  return rotateCameraRoom();
+}
+
+export function renameCameraRoom(newName: string): CameraRoomIdentity {
+  const current = getOrCreateCameraRoom();
+  const clean = sanitizeRoomName(newName);
+  if (clean.length < 3) return current;
+  const updated: CameraRoomIdentity = {
+    roomId: current.roomId,
+    roomName: clean,
+  };
+  localStorage.setItem(KEYS.CAMERA_CREDS, JSON.stringify(updated));
+  return updated;
 }
 
 export function getPairedDevices(): PairedDevice[] {
@@ -117,21 +166,64 @@ export function getPairedDevices(): PairedDevice[] {
     const raw = localStorage.getItem(KEYS.PAIRED_DEVICES);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item) => {
+        const roomName = sanitizeRoomName(item?.roomName || item?.roomCode || '');
+        if (!roomName) return null;
+        return {
+          roomId: String(item?.roomId || '').trim(),
+          roomName,
+          deviceName: String(item?.deviceName || roomName).trim() || roomName,
+          pairedAt: Number(item?.pairedAt || Date.now()),
+        } satisfies PairedDevice;
+      })
+      .filter((x): x is PairedDevice => x !== null);
   } catch {
     return [];
   }
 }
 
 export function savePairedDevice(device: PairedDevice): PairedDevice[] {
-  const current = getPairedDevices().filter((d) => d.roomCode !== device.roomCode);
-  const updated = [device, ...current];
+  const cleanName = sanitizeRoomName(device.roomName);
+  const cleanKey = normalizeRoomKey(cleanName);
+  const current = getPairedDevices().filter((d) => {
+    if (device.roomId && d.roomId) return d.roomId !== device.roomId;
+    return normalizeRoomKey(d.roomName) !== cleanKey;
+  });
+  const normalized: PairedDevice = {
+    roomId: device.roomId || '',
+    roomName: cleanName,
+    deviceName: device.deviceName.trim() || cleanName,
+    pairedAt: device.pairedAt || Date.now(),
+  };
+  const updated = [normalized, ...current];
   localStorage.setItem(KEYS.PAIRED_DEVICES, JSON.stringify(updated));
   return updated;
 }
 
-export function removePairedDevice(roomCode: string): PairedDevice[] {
-  const updated = getPairedDevices().filter((d) => d.roomCode !== roomCode);
+export function updatePairedRoomName(roomId: string, newRoomName: string): PairedDevice[] {
+  const cleanName = sanitizeRoomName(newRoomName);
+  if (!cleanName) return getPairedDevices();
+  const updated = getPairedDevices().map((d) => {
+    if (roomId && d.roomId === roomId) {
+      return {
+        ...d,
+        roomName: cleanName,
+        deviceName: d.deviceName === d.roomName || !d.deviceName ? cleanName : d.deviceName,
+      };
+    }
+    return d;
+  });
+  localStorage.setItem(KEYS.PAIRED_DEVICES, JSON.stringify(updated));
+  return updated;
+}
+
+export function removePairedDevice(roomIdOrName: string): PairedDevice[] {
+  const targetKey = normalizeRoomKey(roomIdOrName);
+  const updated = getPairedDevices().filter(
+    (d) => d.roomId !== roomIdOrName && normalizeRoomKey(d.roomName) !== targetKey
+  );
   localStorage.setItem(KEYS.PAIRED_DEVICES, JSON.stringify(updated));
   return updated;
 }

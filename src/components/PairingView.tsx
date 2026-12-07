@@ -4,15 +4,18 @@ import jsQR from 'jsqr';
 import { QrCode, RefreshCw, ScanLine, Trash2, Copy, Check, ArrowRight } from 'lucide-react';
 import { PairedDevice } from '../types/monitor';
 import {
-  generateCameraCredentials,
-  getOrCreateCameraCredentials,
+  getOrCreateCameraRoom,
   getOrCreateDeviceIdentity,
   removePairedDevice,
+  renameCameraRoom,
+  rotateCameraRoom,
+  sanitizeRoomName,
   savePairedDevice,
   saveRegisteredDeviceRole,
 } from '../utils/storage';
 
 interface PairingViewProps {
+  initialTab?: 'camera' | 'parent';
   savedDevices: PairedDevice[];
   onDevicesChanged: (devices: PairedDevice[]) => void;
   onConnectAsParent: (device: PairedDevice) => void;
@@ -20,20 +23,22 @@ interface PairingViewProps {
 }
 
 export const PairingView: React.FC<PairingViewProps> = ({
+  initialTab = 'camera',
   savedDevices,
   onDevicesChanged,
   onConnectAsParent,
   onStartAsCamera,
 }) => {
-  const [roleTab, setRoleTab] = useState<'camera' | 'parent'>('camera');
-  const [creds, setCreds] = useState(() => getOrCreateCameraCredentials());
+  const [roleTab, setRoleTab] = useState<'camera' | 'parent'>(initialTab);
+  const [room, setRoom] = useState(() => getOrCreateCameraRoom());
+  const [editableRoomName, setEditableRoomName] = useState(room.roomName);
+  const [renameFeedback, setRenameFeedback] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
 
-  const [manualCode, setManualCode] = useState('');
-  const [manualToken, setManualToken] = useState('');
-  const [manualName, setManualName] = useState('Bebina soba');
+  const [manualRoomName, setManualRoomName] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const [scanning, setScanning] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -41,12 +46,17 @@ export const PairingView: React.FC<PairingViewProps> = ({
   const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
+    setRoleTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    setEditableRoomName(room.roomName);
     const payload = JSON.stringify({
       app: 'makibaby-sleep',
-      v: 2,
-      roomCode: creds.roomCode,
-      authToken: creds.authToken,
-      deviceName: 'Bebina soba',
+      v: 3,
+      roomId: room.roomId,
+      roomName: room.roomName,
+      deviceName: room.roomName,
     });
     QRCode.toDataURL(payload, {
       width: 240,
@@ -55,7 +65,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
     })
       .then(setQrDataUrl)
       .catch(() => {});
-  }, [creds]);
+  }, [room]);
 
   useEffect(() => {
     return () => {
@@ -75,31 +85,55 @@ export const PairingView: React.FC<PairingViewProps> = ({
     setScanning(false);
   }
 
-  async function completeParentPairing(device: PairedDevice) {
+  async function completeParentPairing(roomNameInput: string, roomIdInput = '', displayName = '') {
+    const cleanName = sanitizeRoomName(roomNameInput);
+    if (cleanName.length < 3) {
+      setErrorMsg('Unesite naziv sobe (najmanje 3 znaka).');
+      return;
+    }
+    setErrorMsg(null);
+    setBusy(true);
     const identity = getOrCreateDeviceIdentity();
     saveRegisteredDeviceRole('PARENT_MOBILE');
+    let resolvedRoomId = roomIdInput;
+    let resolvedRoomName = cleanName;
+
     try {
       const res = await fetch('/api/devices/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          roomCode: device.roomCode,
-          authToken: device.authToken,
+          roomId: roomIdInput || undefined,
+          roomName: cleanName,
           deviceId: identity.deviceId,
           deviceSecret: identity.deviceSecret,
           role: 'PARENT_MOBILE',
           deviceName: 'Roditeljski telefon',
+          deviceType: 'WEB_BROWSER',
           capabilities: { isTv: false },
         }),
       });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        setErrorMsg(err.error || 'Uparivanje nije uspelo. Proverite kod i pokušajte ponovo.');
+        setBusy(false);
+        setErrorMsg(data.error || 'Soba nije pronađena ili pristup nije dozvoljen.');
         return;
       }
+      if (data.roomId) resolvedRoomId = String(data.roomId);
+      if (data.roomName) resolvedRoomName = String(data.roomName);
     } catch {
-      // Offline / transient network recovery will re-register over WebSocket join
+      setBusy(false);
+      setErrorMsg('Veza sa serverom nije dostupna. Pokušajte ponovo.');
+      return;
     }
+
+    setBusy(false);
+    const device: PairedDevice = {
+      roomId: resolvedRoomId,
+      roomName: resolvedRoomName,
+      deviceName: displayName.trim() || resolvedRoomName,
+      pairedAt: Date.now(),
+    };
     const updated = savePairedDevice(device);
     onDevicesChanged(updated);
     onConnectAsParent(device);
@@ -123,7 +157,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
         }
       }, 100);
     } catch {
-      setErrorMsg('Kamera za skeniranje nije dostupna. Unesite kod ručno ispod.');
+      setErrorMsg('Kamera za skeniranje nije dostupna. Unesite naziv sobe ispod.');
     }
   }
 
@@ -143,19 +177,18 @@ export const PairingView: React.FC<PairingViewProps> = ({
         if (code?.data) {
           try {
             const parsed = JSON.parse(code.data);
-            if (parsed.app === 'makibaby-sleep' && parsed.roomCode && parsed.authToken) {
+            const qrRoomName = sanitizeRoomName(String(parsed.roomName || parsed.roomCode || ''));
+            if (parsed.app === 'makibaby-sleep' && qrRoomName.length >= 3) {
               stopScanner();
-              const newDevice: PairedDevice = {
-                roomCode: String(parsed.roomCode).trim().toUpperCase(),
-                authToken: String(parsed.authToken).trim(),
-                deviceName: String(parsed.deviceName || 'Bebina soba'),
-                pairedAt: Date.now(),
-              };
-              completeParentPairing(newDevice);
+              completeParentPairing(
+                qrRoomName,
+                String(parsed.roomId || '').trim(),
+                String(parsed.deviceName || qrRoomName)
+              );
               return;
             }
           } catch {
-            // ignore
+            // ignore non-JSON frames
           }
         }
       }
@@ -163,30 +196,29 @@ export const PairingView: React.FC<PairingViewProps> = ({
     rafRef.current = requestAnimationFrame(scanFrameLoop);
   }
 
-  function handleCopyCreds() {
-    const text = `Kod sobe: ${creds.roomCode}\nSigurnosni ključ: ${creds.authToken}`;
-    navigator.clipboard?.writeText(text).then(() => {
+  function handleSaveRoomName(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = sanitizeRoomName(editableRoomName);
+    if (clean.length < 3) {
+      setRenameFeedback('Naziv sobe mora imati najmanje 3 znaka.');
+      return;
+    }
+    const updated = renameCameraRoom(clean);
+    setRoom(updated);
+    setRenameFeedback('Naziv sobe je sačuvan.');
+    setTimeout(() => setRenameFeedback(null), 2500);
+  }
+
+  function handleCopyRoomName() {
+    navigator.clipboard?.writeText(room.roomName).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     });
   }
 
-  function handleManualPair(e: React.FormEvent) {
+  function handleManualJoin(e: React.FormEvent) {
     e.preventDefault();
-    setErrorMsg(null);
-    const cleanCode = manualCode.trim().toUpperCase();
-    const cleanToken = manualToken.trim();
-    if (cleanCode.length < 4 || cleanToken.length < 8) {
-      setErrorMsg('Unesite kod sobe (npr. MAKI-XXXXXX) i sigurnosni ključ.');
-      return;
-    }
-    const newDevice: PairedDevice = {
-      roomCode: cleanCode,
-      authToken: cleanToken,
-      deviceName: manualName.trim() || `Kamera ${cleanCode}`,
-      pairedAt: Date.now(),
-    };
-    completeParentPairing(newDevice);
+    completeParentPairing(manualRoomName);
   }
 
   return (
@@ -196,7 +228,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
           Poveži uređaje
         </h1>
         <p className="mt-1.5 text-sm text-[#526581] dark:text-[#94AACD]">
-          Uparivanje se radi samo jednom — aplikacija zauvek pamti pouzdane uređaje.
+          Roditelji se pridružuju samo unosom naziva sobe ili QR kodom, a kamera u sobi odobrava svaki novi uređaj.
         </p>
       </div>
 
@@ -213,7 +245,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
               : 'text-[#526581] dark:text-[#94AACD] hover:text-[#0B172A] dark:hover:text-white'
           }`}
         >
-          Telefon u bebinoj sobi
+          Bebina soba
         </button>
         <button
           type="button"
@@ -224,7 +256,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
               : 'text-[#526581] dark:text-[#94AACD] hover:text-[#0B172A] dark:hover:text-white'
           }`}
         >
-          Roditeljski telefon
+          Roditelj
         </button>
       </div>
 
@@ -233,10 +265,10 @@ export const PairingView: React.FC<PairingViewProps> = ({
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
               <h2 className="font-display text-xl font-semibold text-[#0B172A] dark:text-white">
-                Pokažite ovaj QR kod drugom telefonu ili TV-u
+                Naziv sobe i QR kod
               </h2>
               <p className="mt-1 text-sm text-[#526581] dark:text-[#94AACD]">
-                Nakon skeniranja dodirnite dugme na dnu da pokrenete kameru u sobi.
+                Pokažite ovaj QR kod ili podelite naziv sobe. Svaki novi gledalac čeka vaše odobrenje na kameri.
               </p>
             </div>
             <QrCode className="h-6 w-6 text-[#285EC7] dark:text-[#9AC2FF] shrink-0" />
@@ -246,7 +278,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
             {qrDataUrl ? (
               <img
                 src={qrDataUrl}
-                alt="QR kod za uparivanje kamere"
+                alt="QR kod za ulazak u sobu"
                 className="h-52 w-52 rounded-2xl bg-white p-2.5 shadow-sm"
               />
             ) : (
@@ -255,31 +287,47 @@ export const PairingView: React.FC<PairingViewProps> = ({
               </div>
             )}
 
-            <div className="mt-4 w-full space-y-1.5 text-center">
-              <p className="font-mono text-lg font-bold tracking-wider text-[#0B172A] dark:text-white tabular-nums">
-                {creds.roomCode}
-              </p>
-              <p className="font-mono text-xs text-[#647794] dark:text-[#94AACD] break-all">
-                Ključ: {creds.authToken}
-              </p>
-            </div>
+            <form onSubmit={handleSaveRoomName} className="mt-5 w-full max-w-md space-y-2.5">
+              <label className="block text-xs font-medium text-[#526581] dark:text-[#94AACD]">
+                Naziv sobe
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={editableRoomName}
+                  onChange={(e) => setEditableRoomName(e.target.value)}
+                  maxLength={48}
+                  placeholder="npr. SOBA-4K9P2M ili Lukina soba"
+                  className="flex-1 rounded-xl border border-[#DCE4F0] dark:border-[#27406F] bg-white dark:bg-[#091325] px-3.5 py-2.5 text-sm font-semibold text-[#0B172A] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#285EC7]"
+                />
+                <button
+                  type="submit"
+                  className="rounded-xl bg-[#0B1930] dark:bg-[#9AC2FF] px-4 py-2.5 text-xs font-semibold text-white dark:text-[#071122] hover:bg-[#152B4F] shrink-0"
+                >
+                  Sačuvaj ime
+                </button>
+              </div>
+              {renameFeedback && (
+                <p className="text-xs font-medium text-[#285EC7] dark:text-[#9AC2FF]">{renameFeedback}</p>
+              )}
+            </form>
 
-            <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
               <button
                 type="button"
-                onClick={handleCopyCreds}
+                onClick={handleCopyRoomName}
                 className="inline-flex items-center gap-2 rounded-xl bg-white dark:bg-[#0D172B] px-4 py-2.5 text-xs font-semibold text-[#0B172A] dark:text-white border border-[#DCE4F0] dark:border-[#27406F] hover:bg-[#EDF3FD] dark:hover:bg-[#182B50] min-h-[42px]"
               >
                 {copied ? <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" /> : <Copy className="h-4 w-4" />}
-                {copied ? 'Kopirano' : 'Kopiraj kod'}
+                {copied ? 'Kopirano' : 'Kopiraj naziv'}
               </button>
               <button
                 type="button"
-                onClick={() => setCreds(generateCameraCredentials())}
+                onClick={() => setRoom(rotateCameraRoom())}
                 className="inline-flex items-center gap-2 rounded-xl bg-white dark:bg-[#0D172B] px-4 py-2.5 text-xs font-semibold text-[#0B172A] dark:text-white border border-[#DCE4F0] dark:border-[#27406F] hover:bg-[#EDF3FD] dark:hover:bg-[#182B50] min-h-[42px]"
               >
                 <RefreshCw className="h-4 w-4" />
-                Novi kod
+                Novo ime
               </button>
             </div>
           </div>
@@ -289,7 +337,7 @@ export const PairingView: React.FC<PairingViewProps> = ({
             onClick={onStartAsCamera}
             className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0B1930] dark:bg-[#9AC2FF] px-5 py-4 text-base font-semibold text-white dark:text-[#071122] shadow-sm hover:bg-[#152B4F] dark:hover:bg-[#B8D5FF] transition-colors min-h-[54px]"
           >
-            Pokreni kameru u sobi
+            Pokreni Bebinu sobu
             <ArrowRight className="h-5 w-5" />
           </button>
         </section>
@@ -298,10 +346,10 @@ export const PairingView: React.FC<PairingViewProps> = ({
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
               <h2 className="font-display text-xl font-semibold text-[#0B172A] dark:text-white">
-                Skenirajte QR kod sa telefona kod bebe
+                Pridružite se sobi
               </h2>
               <p className="mt-1 text-sm text-[#526581] dark:text-[#A4B9DA]">
-                Uperite kameru u QR kod da povežete uređaje.
+                Skenirajte QR kod ili unesite samo naziv sobe — kamera u sobi će odobriti vaš uređaj.
               </p>
             </div>
             <ScanLine className="h-6 w-6 text-[#285EC7] dark:text-[#9AC2FF] shrink-0" />
@@ -333,36 +381,16 @@ export const PairingView: React.FC<PairingViewProps> = ({
             )}
           </div>
 
-          <form onSubmit={handleManualPair} className="mt-6 space-y-3.5 border-t border-[#DCE4F0] dark:border-[#223760] pt-5">
-            <p className="text-sm font-semibold text-[#0B172A] dark:text-white">Ili unesite kod ručno:</p>
+          <form onSubmit={handleManualJoin} className="mt-6 space-y-3.5 border-t border-[#DCE4F0] dark:border-[#223760] pt-5">
+            <p className="text-sm font-semibold text-[#0B172A] dark:text-white">Ili unesite naziv sobe:</p>
             <div>
               <label className="block text-xs text-[#526581] dark:text-[#94AACD] mb-1">Naziv sobe</label>
               <input
                 type="text"
-                value={manualName}
-                onChange={(e) => setManualName(e.target.value)}
-                placeholder="Bebina soba"
+                value={manualRoomName}
+                onChange={(e) => setManualRoomName(e.target.value)}
+                placeholder="npr. SOBA-4K9P2M ili Lukina soba"
                 className="w-full rounded-xl border border-[#DCE4F0] dark:border-[#27406F] bg-white dark:bg-[#091325] px-3.5 py-3 text-sm text-[#0B172A] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#285EC7]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-[#526581] dark:text-[#94AACD] mb-1">Kod sobe</label>
-              <input
-                type="text"
-                value={manualCode}
-                onChange={(e) => setManualCode(e.target.value.toUpperCase())}
-                placeholder="MAKI-XXXXXX"
-                className="w-full rounded-xl border border-[#DCE4F0] dark:border-[#27406F] bg-white dark:bg-[#091325] px-3.5 py-3 font-mono text-sm text-[#0B172A] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#285EC7]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-[#526581] dark:text-[#94AACD] mb-1">Sigurnosni ključ</label>
-              <input
-                type="text"
-                value={manualToken}
-                onChange={(e) => setManualToken(e.target.value)}
-                placeholder="Nalepite ključ sa kamere"
-                className="w-full rounded-xl border border-[#DCE4F0] dark:border-[#27406F] bg-white dark:bg-[#091325] px-3.5 py-3 font-mono text-sm text-[#0B172A] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#285EC7]"
               />
             </div>
 
@@ -370,9 +398,10 @@ export const PairingView: React.FC<PairingViewProps> = ({
 
             <button
               type="submit"
-              className="w-full rounded-2xl bg-white dark:bg-[#0D172B] py-3.5 text-sm font-semibold text-[#0B172A] dark:text-white border border-[#DCE4F0] dark:border-[#27406F] hover:bg-[#F3F7FE] dark:hover:bg-[#162749] min-h-[48px]"
+              disabled={busy}
+              className="w-full rounded-2xl bg-[#0B1930] dark:bg-[#9AC2FF] py-3.5 text-sm font-semibold text-white dark:text-[#071122] hover:bg-[#152B4F] min-h-[48px] disabled:opacity-60"
             >
-              Poveži uređaj
+              {busy ? 'Povezivanje...' : 'Zatraži pristup sobi'}
             </button>
           </form>
         </section>
@@ -381,15 +410,15 @@ export const PairingView: React.FC<PairingViewProps> = ({
       {savedDevices.length > 0 && (
         <section className="mt-8 rounded-[26px] bg-white dark:bg-[#0D172B] p-6 border border-[#DCE4F0] dark:border-[#1E2F52] shadow-sm">
           <h2 className="font-display text-lg font-semibold text-[#0B172A] dark:text-white">
-            Sačuvane kamere ({savedDevices.length})
+            Sačuvane sobe ({savedDevices.length})
           </h2>
           <div className="mt-4 divide-y divide-[#E8EEF6] dark:divide-[#1C2C4A]">
             {savedDevices.map((dev) => (
-              <div key={dev.roomCode} className="flex flex-wrap items-center justify-between gap-4 py-3.5">
+              <div key={dev.roomId || dev.roomName} className="flex flex-wrap items-center justify-between gap-4 py-3.5">
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-[#0B172A] dark:text-white truncate">{dev.deviceName}</p>
-                  <p className="font-mono text-xs text-[#647794] dark:text-[#94AACD]">
-                    {dev.roomCode} · Povezano {new Date(dev.pairedAt).toLocaleDateString('sr-Latn')}
+                  <p className="text-sm font-semibold text-[#0B172A] dark:text-white truncate">{dev.roomName}</p>
+                  <p className="text-xs text-[#647794] dark:text-[#94AACD]">
+                    {dev.deviceName} · Sačuvano {new Date(dev.pairedAt).toLocaleDateString('sr-Latn')}
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -402,9 +431,9 @@ export const PairingView: React.FC<PairingViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onDevicesChanged(removePairedDevice(dev.roomCode))}
+                    onClick={() => onDevicesChanged(removePairedDevice(dev.roomId || dev.roomName))}
                     className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                    title="Ukloni kameru"
+                    title="Ukloni sobu"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>

@@ -44,6 +44,24 @@ class AudioSoundDetector(
     @Volatile
     var cryHeuristicEnabled: Boolean = true
 
+    @Volatile
+    private var externalPlaybackActive: Boolean = false
+
+    @Volatile
+    private var externalPlaybackVolume: Float = 0f
+
+    @Volatile
+    private var externalPlaybackTailUntilMs: Long = 0L
+
+    fun updateExternalPlayback(playing: Boolean, volume0to1: Float) {
+        val wasPlaying = externalPlaybackActive
+        externalPlaybackActive = playing
+        externalPlaybackVolume = if (playing) volume0to1.coerceIn(0f, 1f) else 0f
+        if (!playing && wasPlaying) {
+            externalPlaybackTailUntilMs = System.currentTimeMillis() + 800L
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun start(scope: CoroutineScope) {
         if (job?.isActive == true) return
@@ -68,6 +86,7 @@ class AudioSoundDetector(
             }
 
             val samples = ShortArray(1024)
+            var consecutiveAboveDuringPlayback = 0
             recorder.startRecording()
 
             try {
@@ -83,8 +102,15 @@ class AudioSoundDetector(
                         val db = if (rms > 1e-6f) (20f * log10(rms)) else -90f
                         val levelNorm = ((db + 60f) / 60f).coerceIn(0f, 1f)
 
-                        // Prag osetljivosti: veća osetljivost = niži prag okidanja
-                        val threshold = 1.0f - (sensitivity / 115f)
+                        val now = System.currentTimeMillis()
+                        val playbackMasking = externalPlaybackActive || now < externalPlaybackTailUntilMs
+                        // Prag osetljivosti: veća osetljivost = niži prag okidanja; tokom uspavanke diže se podni prag da zvučnik kamere ne izaziva lažne alarme
+                        val baseThreshold = 1.0f - (sensitivity / 115f)
+                        val threshold = if (playbackMasking) {
+                            (baseThreshold + 0.12f + (externalPlaybackVolume * 0.22f)).coerceAtMost(0.95f)
+                        } else {
+                            baseThreshold
+                        }
                         val exceeded = levelNorm >= threshold
 
                         // Lokalna Goertzel procena osnovnog tona plača bebe (350 Hz - 550 Hz)
@@ -95,17 +121,24 @@ class AudioSoundDetector(
                             (e400 + e500) > (e150 * 2.2)
                         } else false
 
+                        if (playbackMasking && exceeded) {
+                            consecutiveAboveDuringPlayback++
+                        } else {
+                            consecutiveAboveDuringPlayback = 0
+                        }
+
+                        val alertConfirmed = exceeded && (!playbackMasking || consecutiveAboveDuringPlayback >= 2)
+
                         onResult(
                             SoundAnalysisResult(
                                 levelNormalized = levelNorm,
                                 decibels = db,
-                                isThresholdExceeded = exceeded,
+                                isThresholdExceeded = alertConfirmed,
                                 likelyCryingPattern = cryEnergy
                             )
                         )
 
-                        val now = System.currentTimeMillis()
-                        if (alertsEnabled && exceeded && (now - lastAlertTimeMs) >= cooldownSeconds * 1000L) {
+                        if (alertsEnabled && alertConfirmed && (now - lastAlertTimeMs) >= cooldownSeconds * 1000L) {
                             lastAlertTimeMs = now
                             onAlertTriggered(cryEnergy, (levelNorm * 100).toInt())
                         }

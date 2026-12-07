@@ -11,10 +11,6 @@ import {
   VolumeX,
   Bell,
   Cast,
-  ShieldCheck,
-  Trash2,
-  Tv,
-  Smartphone,
 } from 'lucide-react';
 import {
   AlertItem,
@@ -24,7 +20,6 @@ import {
   RemoteBackendConfig,
   SleepSession,
   TelemetryPayload,
-  TrustedRoomDevice,
 } from '../types/monitor';
 import {
   getOrCreateDeviceIdentity,
@@ -45,6 +40,7 @@ interface ParentViewProps {
   settings: MonitorSettings;
   onExit: () => void;
   onDeviceRevoked: () => void;
+  onRoomRenamed?: (roomId: string, newRoomName: string) => void;
 }
 
 export const ParentView: React.FC<ParentViewProps> = ({
@@ -52,14 +48,18 @@ export const ParentView: React.FC<ParentViewProps> = ({
   settings,
   onExit,
   onDeviceRevoked,
+  onRoomRenamed,
 }) => {
   const [peerId] = useState(() => getOrCreatePeerId());
   const [identity] = useState(() => getOrCreateDeviceIdentity());
+  const [roomName, setRoomName] = useState(device.roomName);
   const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'reconnecting'>('connecting');
+  const [approvalState, setApprovalState] = useState<'connecting' | 'pending' | 'approved' | 'denied'>(
+    'connecting'
+  );
   const [cameraOnline, setCameraOnline] = useState(false);
   const [streamConnected, setStreamConnected] = useState(false);
-  const [revokedMessage, setRevokedMessage] = useState<string | null>(null);
-  const [trustedDevices, setTrustedDevices] = useState<TrustedRoomDevice[]>([]);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [remoteConfig, setRemoteConfig] = useState<RemoteBackendConfig | null>(null);
   const [castNotice, setCastNotice] = useState<string | null>(null);
   const [castBusy, setCastBusy] = useState(false);
@@ -102,7 +102,7 @@ export const ParentView: React.FC<ParentViewProps> = ({
     startTime: Date.now(),
     endTime: null,
     role: 'parent',
-    deviceName: device.deviceName,
+    deviceName: device.roomName,
     soundAlerts: 0,
     motionAlerts: 0,
     interruptions: 0,
@@ -110,14 +110,16 @@ export const ParentView: React.FC<ParentViewProps> = ({
     endBattery: null,
   });
 
-  // Load backend capability config (hides Google Cast button unless CAST_RECEIVER_APP_ID is configured)
+  useEffect(() => {
+    setRoomName(device.roomName);
+  }, [device.roomName]);
+
   useEffect(() => {
     fetchRemoteBackendConfig().then((cfg) => {
       if (cfg) setRemoteConfig(cfg);
     });
   }, []);
 
-  // Persist sleep session
   useEffect(() => {
     upsertSleepSession(sessionRef.current);
     const interval = window.setInterval(() => {
@@ -130,7 +132,6 @@ export const ParentView: React.FC<ParentViewProps> = ({
     };
   }, []);
 
-  // Sync speaker volume & mute
   useEffect(() => {
     if (audioRef.current) {
       audioRef.current.volume = speakerMuted ? 0 : speakerVolume;
@@ -151,9 +152,10 @@ export const ParentView: React.FC<ParentViewProps> = ({
     async function ensureIceServers(): Promise<RTCIceServer[]> {
       if (iceServersRef.current) return iceServersRef.current;
       const servers = await fetchEphemeralIceServers(settings, {
-        roomCode: device.roomCode,
-        authToken: device.authToken,
+        roomId: device.roomId,
+        roomName: device.roomName,
         deviceId: identity.deviceId,
+        deviceSecret: identity.deviceSecret,
       });
       iceServersRef.current = servers;
       return servers;
@@ -213,7 +215,6 @@ export const ParentView: React.FC<ParentViewProps> = ({
           wsEndpoint = remote.signalingWsUrl;
         }
       }
-      await ensureIceServers();
 
       if (unmountedRef.current) return;
       const ws = new WebSocket(wsEndpoint);
@@ -224,12 +225,13 @@ export const ParentView: React.FC<ParentViewProps> = ({
         setWsStatus('connected');
         sendWs({
           type: 'join',
-          roomCode: device.roomCode,
-          authToken: device.authToken,
+          roomId: device.roomId,
+          roomName: device.roomName,
           role: 'PARENT_MOBILE',
           peerId,
           deviceId: identity.deviceId,
           deviceSecret: identity.deviceSecret,
+          deviceType: 'WEB_BROWSER',
           capabilities: { isTv: false },
           deviceName: 'Roditeljski telefon',
         });
@@ -238,21 +240,44 @@ export const ParentView: React.FC<ParentViewProps> = ({
       ws.onmessage = async (event) => {
         const msg = JSON.parse(event.data);
 
-        if (msg.type === 'joined') {
+        if (msg.type === 'access-pending') {
+          setApprovalState('pending');
+          setStatusNotice(
+            String(msg.message || 'Zahtev je poslat kameri. Čeka se odobrenje vlasnika sobe.')
+          );
+          if (msg.roomName) setRoomName(String(msg.roomName));
+        } else if (msg.type === 'joined' || msg.type === 'access-approved') {
+          setApprovalState('approved');
+          setStatusNotice(null);
+          if (msg.roomName) setRoomName(String(msg.roomName));
+          await ensureIceServers();
           setCameraOnline(Boolean(msg.cameraOnline));
-          if (Array.isArray(msg.trustedDevices)) {
-            setTrustedDevices(msg.trustedDevices);
-          }
           if (msg.cameraOnline) sendWs({ type: 'request-offer' });
-        } else if (msg.type === 'trusted-devices') {
-          if (Array.isArray(msg.devices)) {
-            setTrustedDevices(msg.devices);
-          }
+        } else if (msg.type === 'access-rejected' || msg.code === 'ACCESS_REJECTED') {
+          unmountedRef.current = true;
+          setApprovalState('denied');
+          setStatusNotice(String(msg.message || 'Vlasnik sobe je odbio zahtev za pristup.'));
+          removePairedDevice(device.roomId || device.roomName);
+        } else if (msg.type === 'device-blocked' || msg.code === 'DEVICE_BLOCKED') {
+          unmountedRef.current = true;
+          setApprovalState('denied');
+          setStatusNotice(
+            String(msg.message || 'Ovaj uređaj je blokiran od strane vlasnika sobe.')
+          );
+          removePairedDevice(device.roomId || device.roomName);
+          setTimeout(() => onDeviceRevoked(), 1600);
         } else if (msg.type === 'device-revoked' || msg.code === 'DEVICE_REVOKED') {
           unmountedRef.current = true;
-          removePairedDevice(device.roomCode);
-          setRevokedMessage('Pristup ovom uređaju je uklonjen.');
-          setTimeout(() => onDeviceRevoked(), 1200);
+          setApprovalState('denied');
+          setStatusNotice(String(msg.message || 'Pristup ovom uređaju je uklonjen.'));
+          removePairedDevice(device.roomId || device.roomName);
+          setTimeout(() => onDeviceRevoked(), 1400);
+        } else if (msg.type === 'room-renamed' && msg.roomName) {
+          const nextName = String(msg.roomName);
+          setRoomName(nextName);
+          onRoomRenamed?.(String(msg.roomId || device.roomId), nextName);
+        } else if (msg.type === 'error') {
+          if (msg.message) setStatusNotice(String(msg.message));
         } else if (msg.type === 'camera-online') {
           setCameraOnline(true);
           sendWs({ type: 'request-offer' });
@@ -261,6 +286,7 @@ export const ParentView: React.FC<ParentViewProps> = ({
           setStreamConnected(false);
         } else if (msg.type === 'offer') {
           setCameraOnline(true);
+          setApprovalState('approved');
           const pc = await createPeerConnection();
           await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
           const answer = await pc.createAnswer();
@@ -299,7 +325,7 @@ export const ParentView: React.FC<ParentViewProps> = ({
           const item: AlertItem = {
             id: `${Date.now()}-${Math.random()}`,
             kind,
-            message: String(msg.message || 'Novo obaveštenje iz bebina sobe.'),
+            message: String(msg.message || 'Novo obaveštenje iz bebine sobe.'),
             timestamp: Number(msg.timestamp || Date.now()),
           };
           setAlerts((prev) => [item, ...prev].slice(0, 15));
@@ -313,11 +339,18 @@ export const ParentView: React.FC<ParentViewProps> = ({
 
       ws.onclose = (ev) => {
         if (unmountedRef.current) return;
-        if (ev.code === 4003) {
+        if (ev.code === 4003 || ev.code === 4004 || ev.code === 4005) {
           unmountedRef.current = true;
-          removePairedDevice(device.roomCode);
-          setRevokedMessage('Pristup ovom uređaju je uklonjen.');
-          setTimeout(() => onDeviceRevoked(), 1200);
+          setApprovalState('denied');
+          removePairedDevice(device.roomId || device.roomName);
+          if (ev.code === 4004) {
+            setStatusNotice('Ovaj uređaj je blokiran od strane vlasnika sobe.');
+          } else if (ev.code === 4005) {
+            setStatusNotice('Vlasnik sobe je odbio zahtev za pristup.');
+          } else {
+            setStatusNotice('Pristup ovom uređaju je uklonjen.');
+          }
+          setTimeout(() => onDeviceRevoked(), 1500);
           return;
         }
         sessionRef.current.interruptions += 1;
@@ -351,7 +384,7 @@ export const ParentView: React.FC<ParentViewProps> = ({
       pcRef.current?.close();
       wsRef.current?.close();
     };
-  }, [device.roomCode, device.authToken, peerId, identity.deviceId, identity.deviceSecret]);
+  }, [device.roomId, device.roomName, peerId, identity.deviceId, identity.deviceSecret]);
 
   async function startTalking() {
     setMicPermissionError(null);
@@ -411,9 +444,10 @@ export const ParentView: React.FC<ParentViewProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          roomCode: device.roomCode,
-          authToken: device.authToken,
+          roomId: device.roomId,
+          roomName,
           actorDeviceId: identity.deviceId,
+          actorSecret: identity.deviceSecret,
         }),
       });
       const data = await res.json();
@@ -449,7 +483,7 @@ export const ParentView: React.FC<ParentViewProps> = ({
             castToken: data.castToken,
             signalingWsUrl: data.signalingWsUrl,
             iceEndpoint: data.iceEndpoint,
-            cameraName: device.deviceName,
+            cameraName: roomName,
           });
           setCastNotice('Slika je poslata na vaš TV uređaj.');
           return;
@@ -466,26 +500,17 @@ export const ParentView: React.FC<ParentViewProps> = ({
     }
   }
 
-  function revokeOtherDevice(targetDeviceId: string) {
-    sendWs({
-      type: 'revoke-device',
-      targetDeviceId,
-    });
-  }
-
-  const connectionTitle = revokedMessage
-    ? revokedMessage
-    : cameraOnline && streamConnected
-      ? 'Veza sa bebom je aktivna'
-      : wsStatus === 'reconnecting'
-        ? 'Ponovno povezivanje...'
-        : cameraOnline
-          ? 'Povezivanje slike i zvuka...'
-          : 'Čekanje kamere u sobi...';
-
-  const otherTrustedDevices = trustedDevices.filter(
-    (d) => d.deviceId !== identity.deviceId && !d.revoked
-  );
+  const connectionTitle = statusNotice
+    ? statusNotice
+    : approvalState === 'pending'
+      ? 'Čeka se odobrenje vlasnika sobe...'
+      : cameraOnline && streamConnected
+        ? 'Veza sa bebom je aktivna'
+        : wsStatus === 'reconnecting'
+          ? 'Ponovno povezivanje...'
+          : cameraOnline
+            ? 'Povezivanje slike i zvuka...'
+            : 'Čekanje kamere u sobi...';
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
@@ -497,18 +522,22 @@ export const ParentView: React.FC<ParentViewProps> = ({
           <div className="flex items-center gap-2.5">
             <span
               className={`h-2.5 w-2.5 rounded-full ${
-                cameraOnline && streamConnected ? 'bg-emerald-600' : 'bg-amber-500'
+                approvalState === 'denied'
+                  ? 'bg-rose-600'
+                  : cameraOnline && streamConnected
+                    ? 'bg-emerald-600'
+                    : 'bg-amber-500'
               }`}
             />
             <h1 className="font-display text-xl font-bold text-[#0F172A]">{connectionTitle}</h1>
           </div>
           <p className="mt-1 text-xs text-[#475569]">
-            {device.deviceName} · Šifrovana veza
+            Soba: {roomName} · Šifrovana veza
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {remoteConfig?.castEnabled && remoteConfig.castAppId && (
+          {remoteConfig?.castEnabled && remoteConfig.castAppId && approvalState === 'approved' && (
             <button
               type="button"
               disabled={castBusy}
@@ -556,15 +585,21 @@ export const ParentView: React.FC<ParentViewProps> = ({
           >
             <video ref={videoRef} playsInline autoPlay muted className="h-full w-full object-cover" />
 
-            {(!cameraOnline || !streamConnected) && (
+            {(!cameraOnline || !streamConnected || approvalState !== 'approved') && (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0F172A]/85 px-6 text-center">
                 <p className="font-display text-lg font-semibold text-[#F5EFE6]">
-                  {cameraOnline
-                    ? 'Povezivanje slike iz bebina sobe...'
-                    : 'Kamera u bebinoj sobi trenutno nije uključena.'}
+                  {statusNotice
+                    ? statusNotice
+                    : approvalState === 'pending'
+                      ? 'Čeka se odobrenje vlasnika sobe'
+                      : cameraOnline
+                        ? 'Povezivanje slike iz bebine sobe...'
+                        : 'Kamera u bebinoj sobi trenutno nije uključena.'}
                 </p>
                 <p className="mt-1.5 text-xs text-[#94A3B8]">
-                  Otvorite MakiBaby Sleep na telefonu u sobi i pritisnite „Kamera”.
+                  {approvalState === 'pending'
+                    ? 'Otvorite ekran kamere u bebinoj sobi i dodirnite „Odobri” pored ovog uređaja.'
+                    : 'Otvorite MakiBaby Sleep na telefonu u sobi i izaberite „Bebina soba”.'}
                 </p>
               </div>
             )}
@@ -620,6 +655,7 @@ export const ParentView: React.FC<ParentViewProps> = ({
             <div>
               <button
                 type="button"
+                disabled={approvalState !== 'approved'}
                 onMouseDown={startTalking}
                 onMouseUp={stopTalking}
                 onMouseLeave={() => isTalking && stopTalking()}
@@ -628,7 +664,7 @@ export const ParentView: React.FC<ParentViewProps> = ({
                   startTalking();
                 }}
                 onTouchEnd={stopTalking}
-                className={`flex w-full items-center justify-center gap-3 rounded-2xl py-4 text-sm font-semibold transition-colors min-h-[54px] select-none ${
+                className={`flex w-full items-center justify-center gap-3 rounded-2xl py-4 text-sm font-semibold transition-colors min-h-[54px] select-none disabled:opacity-50 ${
                   isTalking
                     ? 'bg-[#0F172A] text-[#A8C7FA]'
                     : 'bg-[#F5EFE6] text-[#0F172A] hover:bg-[#ebe1d2]'
@@ -646,7 +682,7 @@ export const ParentView: React.FC<ParentViewProps> = ({
           </div>
         </section>
 
-        {/* Right: Status, Controls, Trusted Devices & Alerts */}
+        {/* Right: Status, Controls & Alerts (Strictly NO viewer-list or owner management UI) */}
         <aside className="lg:col-span-4 space-y-5">
           {/* Status */}
           <div className="rounded-3xl bg-white p-5 shadow-sm ring-1 ring-[#0F172A]/8 space-y-4">
@@ -718,11 +754,12 @@ export const ParentView: React.FC<ParentViewProps> = ({
                   <button
                     key={q}
                     type="button"
+                    disabled={approvalState !== 'approved'}
                     onClick={() => {
                       setTelemetry((t) => ({ ...t, quality: q }));
                       sendWs({ type: 'control', command: 'QUALITY', value: q });
                     }}
-                    className={`rounded-lg py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`rounded-lg py-2 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
                       telemetry.quality === q
                         ? 'bg-[#0F172A] text-white'
                         : 'text-[#475569] hover:text-[#0F172A]'
@@ -737,12 +774,13 @@ export const ParentView: React.FC<ParentViewProps> = ({
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
+                disabled={approvalState !== 'approved'}
                 onClick={() => {
                   const next = !telemetry.nightMode;
                   setTelemetry((t) => ({ ...t, nightMode: next }));
                   sendWs({ type: 'control', command: 'NIGHT_MODE', enabled: next });
                 }}
-                className={`flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold min-h-[44px] ${
+                className={`flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs font-semibold min-h-[44px] disabled:opacity-50 ${
                   telemetry.nightMode
                     ? 'bg-[#0F172A] text-[#A8C7FA]'
                     : 'bg-[#FAF8F4] text-[#0F172A] ring-1 ring-[#0F172A]/10'
@@ -754,53 +792,15 @@ export const ParentView: React.FC<ParentViewProps> = ({
 
               <button
                 type="button"
+                disabled={approvalState !== 'approved'}
                 onClick={() => sendWs({ type: 'control', command: 'SWITCH_CAMERA' })}
-                className="flex items-center justify-center gap-2 rounded-xl bg-[#FAF8F4] px-3 py-2.5 text-xs font-semibold text-[#0F172A] ring-1 ring-[#0F172A]/10 min-h-[44px]"
+                className="flex items-center justify-center gap-2 rounded-xl bg-[#FAF8F4] px-3 py-2.5 text-xs font-semibold text-[#0F172A] ring-1 ring-[#0F172A]/10 min-h-[44px] disabled:opacity-50"
               >
                 <RefreshCw className="h-4 w-4" />
                 Okreni kameru
               </button>
             </div>
           </div>
-
-          {/* Trusted Devices + Revocation */}
-          {otherTrustedDevices.length > 0 && (
-            <div className="rounded-3xl bg-white p-5 shadow-sm ring-1 ring-[#0F172A]/8 space-y-3">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-[#3B6FD8]" />
-                <h2 className="font-display text-sm font-semibold text-[#0F172A]">
-                  Povezani uređaji ({otherTrustedDevices.length})
-                </h2>
-              </div>
-              <div className="space-y-2">
-                {otherTrustedDevices.map((td) => (
-                  <div
-                    key={td.deviceId}
-                    className="flex items-center justify-between gap-2 rounded-xl bg-[#FAF8F4] px-3 py-2 text-xs"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      {td.role === 'PARENT_TV' ? (
-                        <Tv className="h-3.5 w-3.5 text-[#3B6FD8] shrink-0" />
-                      ) : (
-                        <Smartphone className="h-3.5 w-3.5 text-[#3B6FD8] shrink-0" />
-                      )}
-                      <span className="truncate font-medium text-[#0F172A]">{td.deviceName}</span>
-                    </div>
-                    {td.role !== 'CAMERA' && (
-                      <button
-                        type="button"
-                        onClick={() => revokeOtherDevice(td.deviceId)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-rose-100 px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-200 shrink-0"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        Ukloni
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
 
           {/* Live Alerts Log */}
           <div className="rounded-3xl bg-white p-5 shadow-sm ring-1 ring-[#0F172A]/8">

@@ -10,9 +10,13 @@ data class SleepSessionEntity(
     val endTimeMillis: Long?,
     val role: String, // "CAMERA" ili "PARENT"
     val pairedDeviceName: String,
+    val roomId: String = "",
     val soundAlertsCount: Int = 0,
     val motionAlertsCount: Int = 0,
     val connectionInterruptions: Int = 0,
+    val connectionRestorations: Int = 0,
+    val batteryWarningsCount: Int = 0,
+    val acknowledgedAlertsCount: Int = 0,
     val startBatteryPercent: Int = -1,
     val endBatteryPercent: Int = -1
 )

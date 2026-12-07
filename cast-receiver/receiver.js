@@ -101,7 +101,7 @@
         ws.send(JSON.stringify({ type: 'request-offer' }));
       } else if (msg.type === 'camera-offline') {
         setStatus('Kamera je privremeno nedostupna...', false);
-      } else if (msg.type === 'device-revoked' || msg.type === 'room-closed') {
+      } else if (msg.type === 'device-revoked' || msg.type === 'device-blocked' || msg.type === 'room-closed') {
         stopped = true;
         cleanupConnection();
         setStatus('Prikaz na TV-u je zaustavljen.', false);
@@ -152,7 +152,13 @@
       }
     };
 
-    ws.onclose = function () {
+    ws.onclose = function (ev) {
+      if (ev && (ev.code === 4003 || ev.code === 4004)) {
+        stopped = true;
+        cleanupConnection();
+        setStatus('Prikaz na TV-u je zaustavljen.', false);
+        return;
+      }
       if (!stopped && currentSession) {
         setStatus('Veza prekinuta. Ponovno povezivanje...', false);
         reconnectTimer = setTimeout(function () {

@@ -2,14 +2,12 @@ import React from 'react';
 import {
   Camera,
   Smartphone,
-  Tv,
   QrCode,
   ShieldCheck,
   Wifi,
   History,
   Settings,
   ArrowRight,
-  ChevronRight,
 } from 'lucide-react';
 import { AppView, DeviceRole, PairedDevice } from '../types/monitor';
 
@@ -18,7 +16,6 @@ interface WelcomeViewProps {
   rememberedRole: DeviceRole | null;
   onStartCamera: () => void;
   onStartParent: (device?: PairedDevice) => void;
-  onStartTvMode: () => void;
   onNavigate: (view: AppView) => void;
 }
 
@@ -27,15 +24,13 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
   rememberedRole,
   onStartCamera,
   onStartParent,
-  onStartTvMode,
   onNavigate,
 }) => {
   return (
     <main className="w-full pb-6 md:mx-auto md:max-w-7xl md:px-6 md:py-6 lg:py-10">
       <div className="grid grid-cols-1 gap-7 lg:grid-cols-12 lg:gap-8 lg:items-stretch">
-        {/* Left: Seamless Nocturnal Sleep Hero (full-bleed from top on mobile) */}
+        {/* Left: Seamless Nocturnal Sleep Hero */}
         <section className="relative lg:col-span-5 flex flex-col justify-between overflow-hidden rounded-b-[32px] md:rounded-[32px] bg-[#091930] text-[#F5F8FD] shadow-[0_24px_60px_-16px_rgba(9,25,48,0.48)]">
-          {/* Ambient radial moonlight */}
           <div
             aria-hidden="true"
             className="pointer-events-none absolute -top-20 -left-16 h-72 w-72 rounded-full bg-[#6FA6FF]/18 blur-3xl"
@@ -64,7 +59,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
             </div>
 
             <p className="mt-6 text-[14px] leading-relaxed text-[#CBD7EA]">
-              Pratite bebu uživo sa drugog telefona ili televizora — kod kuće i u pokretu. Bez podešavanja, bez reklama i bez pretplata.
+              Pratite bebu uživo sa drugog telefona ili Android TV-a — kod kuće i u pokretu. Bez dodatnih lozinki, bez reklama i bez pretplata.
             </p>
 
             <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs font-medium text-[#9BB4DA]">
@@ -82,7 +77,6 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
             </div>
           </div>
 
-          {/* Seamless feathered nursery illustration — zero hard divider seam */}
           <div className="relative mt-2 h-48 w-full sm:h-56 lg:h-60 overflow-hidden">
             <img
               src="/src/assets/images/makibaby_nursery_night_1796589708386.jpg"
@@ -101,7 +95,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
           </div>
         </section>
 
-        {/* Right: Elevated Role Selection */}
+        {/* Right: Exactly Two Mobile Roles — Bebina soba & Roditelj */}
         <section className="lg:col-span-7 flex flex-col justify-between gap-4 px-5 sm:px-6 md:px-0">
           <div className="px-0.5">
             <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#0B172A] dark:text-white">
@@ -109,38 +103,14 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
             </h2>
             <p className="mt-1 text-sm text-[#526581] dark:text-[#94AACD]">
               {rememberedRole === 'CAMERA'
-                ? 'Ovaj uređaj je zapamćen kao kamera za dečiju sobu.'
+                ? 'Ovaj uređaj je podešen kao kamera u bebinoj sobi.'
                 : rememberedRole === 'PARENT_MOBILE' && savedDevices.length > 0
-                  ? `Povezani ste sa kamerom: ${savedDevices[0].deviceName}.`
-                  : 'Jednom uparite uređaje i svaki sledeći put veza kreće automatski.'}
+                  ? `Poslednja soba: ${savedDevices[0].roomName}.`
+                  : 'Jednostavan ulazak po nazivu sobe uz odobrenje vlasnika kamere.'}
             </p>
           </div>
 
-          {/* Primary Role Card: Roditeljski telefon */}
-          <button
-            type="button"
-            onClick={() => onStartParent(savedDevices[0])}
-            className="group flex w-full items-center gap-4 sm:gap-5 rounded-[26px] bg-gradient-to-br from-white via-white to-[#EDF3FD] dark:from-[#0F1B33] dark:via-[#0F1B33] dark:to-[#162749] p-5 sm:p-6 text-left border border-[#C8DAF7] dark:border-[#27406F] shadow-[0_14px_34px_-14px_rgba(40,94,199,0.22)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#8AB4F8] hover:shadow-[0_18px_40px_-14px_rgba(40,94,199,0.3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#285EC7]"
-          >
-            <div className="flex h-14 w-14 sm:h-16 sm:w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#1C4794] to-[#326CE0] text-white shadow-[0_8px_20px_-6px_rgba(40,94,199,0.55)] transition-transform duration-200 group-hover:scale-105">
-              <Smartphone className="h-7 w-7 sm:h-8 sm:w-8" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="font-display text-xl font-bold text-[#0B172A] dark:text-white">
-                  Roditeljski telefon
-                </h3>
-                <ArrowRight className="h-5 w-5 text-[#285EC7] dark:text-[#9AC2FF] shrink-0 transition-transform duration-200 group-hover:translate-x-1" />
-              </div>
-              <p className="mt-1 text-sm text-[#4F6380] dark:text-[#A4B9DA]">
-                {savedDevices.length > 0
-                  ? `Dodirnite da odmah gledate i slušate bebu (${savedDevices[0].deviceName}).`
-                  : 'Ovaj telefon koristite da gledate i čujete bebu uživo.'}
-              </p>
-            </div>
-          </button>
-
-          {/* Role Card: Kamera u sobi */}
+          {/* Role Card 1: Bebina soba */}
           <button
             type="button"
             onClick={onStartCamera}
@@ -152,34 +122,36 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-display text-xl font-bold text-[#0B172A] dark:text-white">
-                  Kamera
+                  Bebina soba
                 </h3>
                 <ArrowRight className="h-5 w-5 text-[#647794] dark:text-[#89A0C4] shrink-0 transition-transform duration-200 group-hover:translate-x-1" />
               </div>
               <p className="mt-1 text-sm text-[#526581] dark:text-[#94AACD]">
-                Ovaj telefon ostaje u bebinoj sobi pored kreveca.
+                Ovaj telefon ostaje u bebinoj sobi pored kreveca i upravlja pristupom roditelja.
               </p>
             </div>
           </button>
 
-          {/* Role Card: Roditeljski TV */}
+          {/* Role Card 2: Roditelj */}
           <button
             type="button"
-            onClick={onStartTvMode}
-            className="group flex w-full items-center gap-4 sm:gap-5 rounded-[22px] bg-white/90 dark:bg-[#0D172B]/90 p-4 sm:p-5 text-left border border-[#DCE4F0] dark:border-[#1E2F52] shadow-[0_4px_16px_-10px_rgba(11,23,42,0.06)] transition-all duration-200 hover:border-[#A8C7FA] dark:hover:border-[#34548F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B172A]"
+            onClick={() => onStartParent(savedDevices[0])}
+            className="group flex w-full items-center gap-4 sm:gap-5 rounded-[26px] bg-gradient-to-br from-white via-white to-[#EDF3FD] dark:from-[#0F1B33] dark:via-[#0F1B33] dark:to-[#162749] p-5 sm:p-6 text-left border border-[#C8DAF7] dark:border-[#27406F] shadow-[0_14px_34px_-14px_rgba(40,94,199,0.22)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#8AB4F8] hover:shadow-[0_18px_40px_-14px_rgba(40,94,199,0.3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#285EC7]"
           >
-            <div className="flex h-12 w-12 sm:h-13 sm:w-13 shrink-0 items-center justify-center rounded-2xl bg-[#E9F0FC] dark:bg-[#162749] text-[#285EC7] dark:text-[#9AC2FF]">
-              <Tv className="h-6 w-6" />
+            <div className="flex h-14 w-14 sm:h-16 sm:w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#1C4794] to-[#326CE0] text-white shadow-[0_8px_20px_-6px_rgba(40,94,199,0.55)] transition-transform duration-200 group-hover:scale-105">
+              <Smartphone className="h-7 w-7 sm:h-8 sm:w-8" />
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="font-display text-lg font-bold text-[#0B172A] dark:text-white">
-                  Roditeljski TV prikaz
+                <h3 className="font-display text-xl font-bold text-[#0B172A] dark:text-white">
+                  Roditelj
                 </h3>
-                <ChevronRight className="h-5 w-5 text-[#647794] dark:text-[#89A0C4] shrink-0 transition-transform duration-200 group-hover:translate-x-1" />
+                <ArrowRight className="h-5 w-5 text-[#285EC7] dark:text-[#9AC2FF] shrink-0 transition-transform duration-200 group-hover:translate-x-1" />
               </div>
-              <p className="mt-0.5 text-xs sm:text-sm text-[#526581] dark:text-[#94AACD]">
-                Pregled na velikom ekranu (Android TV / Google TV, samo gledanje i slušanje).
+              <p className="mt-1 text-sm text-[#4F6380] dark:text-[#A4B9DA]">
+                {savedDevices.length > 0
+                  ? `Dodirnite da gledate i slušate sobu (${savedDevices[0].roomName}).`
+                  : 'Gledajte i slušajte bebu uživo unosom naziva sobe ili skeniranjem QR koda.'}
               </p>
             </div>
           </button>
@@ -219,7 +191,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E8EEF6] dark:border-[#1C2C4A] pb-3.5">
             <div>
               <h3 className="font-display text-lg font-semibold text-[#0B172A] dark:text-white">
-                Pouzdane kamere
+                Sačuvane sobe
               </h3>
               <p className="text-xs text-[#647794] dark:text-[#89A0C4]">
                 Brzo povezivanje jednim dodirom.
@@ -230,21 +202,21 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
               onClick={() => onNavigate('pairing')}
               className="text-xs font-semibold text-[#285EC7] dark:text-[#9AC2FF] hover:underline whitespace-nowrap"
             >
-              Upravljaj uređajima
+              Upravljaj sobama
             </button>
           </div>
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {savedDevices.map((dev) => (
               <div
-                key={dev.roomCode}
+                key={dev.roomId || dev.roomName}
                 className="flex items-center justify-between gap-3 rounded-2xl bg-[#F4F7FC] dark:bg-[#132240] border border-[#E2EAF6] dark:border-[#223760] p-4"
               >
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold text-[#0B172A] dark:text-white">
-                    {dev.deviceName}
+                    {dev.roomName}
                   </p>
-                  <p className="font-mono text-xs text-[#647794] dark:text-[#94AACD] tabular-nums">
-                    {dev.roomCode}
+                  <p className="text-xs text-[#647794] dark:text-[#94AACD] truncate">
+                    {dev.deviceName}
                   </p>
                 </div>
                 <button

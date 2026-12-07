@@ -3,6 +3,7 @@ package com.makibaby.sleep.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,12 +24,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Smartphone
-import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -37,34 +40,43 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.makibaby.sleep.data.local.PairedDevice
+import com.makibaby.sleep.data.local.SecureDeviceStore
 import com.makibaby.sleep.ui.components.HeroSkyBackdrop
 import com.makibaby.sleep.ui.components.SleepingMoonIllustration
 import com.makibaby.sleep.ui.theme.MakiTheme
 import com.makibaby.sleep.ui.theme.PureWhite
 import com.makibaby.sleep.ui.theme.SoftPastelBlue
-import com.makibaby.sleep.util.DeviceRole
 
 @Composable
 fun WelcomeScreen(
     hasSavedCamera: Boolean,
-    rememberedRole: DeviceRole?,
-    onSelectCamera: () -> Unit,
+    savedRooms: List<PairedDevice> = emptyList(),
+    onSelectBabyRoom: () -> Unit,
     onSelectParent: () -> Unit,
-    onSelectTvMode: () -> Unit,
+    onSelectSavedRoom: (PairedDevice) -> Unit = {},
     onOpenPairing: () -> Unit,
+    onOpenPreSleepCheck: () -> Unit = {},
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val isTvLocked = rememberedRole == DeviceRole.PARENT_TV
+    val context = LocalContext.current
+    val store = remember { SecureDeviceStore(context) }
     val colors = MakiTheme.colors
+    var showOnboarding by remember { mutableStateOf(!store.getSettings().onboardingCompleted) }
 
     Box(
         modifier = Modifier
@@ -78,7 +90,6 @@ fun WelcomeScreen(
                 .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Full-width edge-to-edge hero starting at the top of the screen behind the status bar
             Box(
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -128,7 +139,7 @@ fun WelcomeScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Šifrovana privatna veza",
+                            text = "Šifrovana privatna veza · Bez snimanja",
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.textPrimary
                         )
@@ -136,7 +147,6 @@ fun WelcomeScreen(
                 }
             }
 
-            // Content body smoothly integrated below the hero
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -150,164 +160,52 @@ fun WelcomeScreen(
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
 
-                if (!isTvLocked) {
-                    // Camera card
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(24.dp))
-                            .clickable(onClick = onSelectCamera),
-                        shape = RoundedCornerShape(24.dp),
-                        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                        border = BorderStroke(1.dp, colors.cardBorder),
-                        elevation = CardDefaults.cardElevation(defaultElevation = if (colors.isDark) 0.dp else 2.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(18.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(58.dp)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(
-                                        Brush.linearGradient(
-                                            if (colors.isDark) listOf(Color(0xFF1F3868), Color(0xFF132447))
-                                            else listOf(Color(0xFF0E1D3B), Color(0xFF234078))
-                                        )
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Videocam,
-                                    contentDescription = null,
-                                    tint = SoftPastelBlue,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(16.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Kamera",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = colors.textPrimary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.height(3.dp))
-                                Text(
-                                    text = "Ostaje u bebinoj sobi pored kreveca.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.textSecondary
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = colors.textSecondary
-                            )
-                        }
-                    }
-
-                    // Parent Monitor card
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(24.dp))
-                            .clickable(onClick = onSelectParent),
-                        shape = RoundedCornerShape(24.dp),
-                        colors = CardDefaults.cardColors(containerColor = colors.cardSurfaceSoft),
-                        border = BorderStroke(1.dp, colors.accent.copy(alpha = if (colors.isDark) 0.45f else 0.30f)),
-                        elevation = CardDefaults.cardElevation(defaultElevation = if (colors.isDark) 0.dp else 2.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(18.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(58.dp)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(
-                                        Brush.linearGradient(
-                                            if (colors.isDark) listOf(Color(0xFF315A9F), Color(0xFF1E3C72))
-                                            else listOf(Color(0xFF285EC7), Color(0xFF4B82E6))
-                                        )
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Smartphone,
-                                    contentDescription = null,
-                                    tint = PureWhite,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(16.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Roditeljski telefon",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = colors.textPrimary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.height(3.dp))
-                                Text(
-                                    text = if (hasSavedCamera) {
-                                        "Dodirnite da odmah vidite i čujete bebu."
-                                    } else {
-                                        "Nosite sa sobom za praćenje uživo."
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.textSecondary
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = colors.accent
-                            )
-                        }
-                    }
-                }
-
-                // TV Monitor card
+                // Option 1: Bebina soba
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .clickable(onClick = onSelectTvMode),
-                    shape = RoundedCornerShape(20.dp),
+                        .clip(RoundedCornerShape(24.dp))
+                        .clickable(onClick = onSelectBabyRoom),
+                    shape = RoundedCornerShape(24.dp),
                     colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                    border = BorderStroke(1.dp, colors.cardBorder)
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                    elevation = CardDefaults.cardElevation(defaultElevation = if (colors.isDark) 0.dp else 2.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.padding(18.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(colors.accentSoft),
+                                .size(58.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        if (colors.isDark) listOf(Color(0xFF1F3868), Color(0xFF132447))
+                                        else listOf(Color(0xFF0E1D3B), Color(0xFF234078))
+                                    )
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Tv,
+                                imageVector = Icons.Rounded.Videocam,
                                 contentDescription = null,
-                                tint = colors.accent
+                                tint = SoftPastelBlue,
+                                modifier = Modifier.size(28.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(14.dp))
+                        Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "TV prikaz (samo gledanje)",
-                                style = MaterialTheme.typography.titleMedium,
+                                text = "Bebina soba",
+                                style = MaterialTheme.typography.headlineSmall,
                                 color = colors.textPrimary,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Bold
                             )
+                            Spacer(modifier = Modifier.height(3.dp))
                             Text(
-                                text = "Za Android TV ekran u dnevnoj sobi bez menjanja kamere.",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "Kamera koja ostaje pored kreveca i kontroliše ko gleda sobu.",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textSecondary
                             )
                         }
@@ -319,7 +217,115 @@ fun WelcomeScreen(
                     }
                 }
 
-                // 3-step quick guide
+                // Option 2: Roditelj
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .clickable(onClick = onSelectParent),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = colors.cardSurfaceSoft),
+                    border = BorderStroke(1.dp, colors.accent.copy(alpha = if (colors.isDark) 0.45f else 0.30f)),
+                    elevation = CardDefaults.cardElevation(defaultElevation = if (colors.isDark) 0.dp else 2.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(18.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        if (colors.isDark) listOf(Color(0xFF315A9F), Color(0xFF1E3C72))
+                                        else listOf(Color(0xFF285EC7), Color(0xFF4B82E6))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Smartphone,
+                                contentDescription = null,
+                                tint = PureWhite,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Roditelj",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = colors.textPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = if (hasSavedCamera) {
+                                    "Dodirnite da odmah vidite i čujete bebu u pozadini."
+                                } else {
+                                    "Pratite sliku i zvuk uživo sa svog telefona."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.accent
+                        )
+                    }
+                }
+
+                if (savedRooms.size > 1) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Sačuvane bebine sobe (${savedRooms.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textPrimary,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            savedRooms.forEach { room ->
+                                OutlinedButton(
+                                    onClick = { onSelectSavedRoom(room) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.5f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = colors.cardSurface,
+                                        contentColor = colors.textPrimary
+                                    )
+                                ) {
+                                    Text(room.roomName, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onOpenPreSleepCheck,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colors.cardSurfaceSoft,
+                        contentColor = colors.textPrimary
+                    )
+                ) {
+                    Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.accent)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Test prije spavanja", fontWeight = FontWeight.SemiBold)
+                }
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(22.dp),
@@ -336,24 +342,23 @@ fun WelcomeScreen(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "1. Na telefonu u sobi otvorite „Poveži uređaje” i pokažite QR kod.",
+                            text = "1. Na uređaju u sobi izaberite „Bebina soba” — soba dobija jedinstveni naziv.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
                         Text(
-                            text = "2. Na vašem telefonu izaberite „Poveži uređaje” i skenirajte QR kod.",
+                            text = "2. Na telefonu roditelja unesite naziv sobe ili skenirajte QR kod bez lozinke.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
                         Text(
-                            text = "3. Slika i zvuk kreću automatski bez dodatnog podešavanja.",
+                            text = "3. Odobrite pristup na kameri i zvuk radi pouzdano i kada zaključate ekran.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
                     }
                 }
 
-                // Bottom utility buttons
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -406,11 +411,58 @@ fun WelcomeScreen(
                 ) {
                     Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Podešavanja")
+                    Text("Podešavanja i privatnost")
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))
             }
         }
+    }
+
+    if (showOnboarding) {
+        AlertDialog(
+            onDismissRequest = {
+                store.saveSettings(store.getSettings().copy(onboardingCompleted = true))
+                showOnboarding = false
+            },
+            containerColor = colors.cardSurface,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
+            title = { Text("Dobrodošli u MakiBaby Sleep") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "• Dva telefona: jedan ostaje kao „Bebina soba”, drugi koristite kao „Roditelj”.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "• Pozadinski zvuk: tokom nadzora prikazuje se stalno obaveštenje da biste čuli bebu i kada zaključate telefon.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "• Privatnost bez kompromisa: video i zvuk se šifruju direktno i nikada se ne snimaju niti šalju u oblak ili AI servise.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "• Kontrola pristupa: svaki novi uređaj mora biti ručno odobren na telefonu u bebinoj sobi.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        store.saveSettings(store.getSettings().copy(onboardingCompleted = true))
+                        showOnboarding = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.buttonPrimaryBg,
+                        contentColor = colors.buttonPrimaryFg
+                    )
+                ) {
+                    Text("Razumem i nastavi")
+                }
+            }
+        )
     }
 }

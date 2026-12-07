@@ -1,6 +1,9 @@
 package com.makibaby.sleep.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -21,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
@@ -53,11 +57,15 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.makibaby.sleep.data.local.PairedDevice
 import com.makibaby.sleep.data.local.SecureDeviceStore
 import com.makibaby.sleep.data.remote.BackendConfigClient
+import com.makibaby.sleep.ui.components.PermissionRequiredDialog
+import com.makibaby.sleep.ui.components.isAnyPermissionPermanentlyDenied
+import com.makibaby.sleep.ui.components.openAppSettings
 import com.makibaby.sleep.ui.theme.MakiTheme
 import com.makibaby.sleep.ui.theme.PureWhite
 import com.makibaby.sleep.util.DeviceRole
@@ -69,6 +77,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun PairingScreen(
     onBack: () -> Unit,
+    onStartCameraRoom: () -> Unit,
     onConnectParentToRoom: (PairedDevice) -> Unit
 ) {
     val context = LocalContext.current
@@ -77,32 +86,34 @@ fun PairingScreen(
     val settings = remember { store.getSettings() }
     val colors = MakiTheme.colors
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = Kamera QR, 1 = Roditelj skener
-    var credentials by remember { mutableStateOf(store.getOrCreateCameraCredentials()) }
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Bebina soba, 1 = Roditelj
+    var roomIdentity by remember { mutableStateOf(store.getOrCreateCameraRoom()) }
+    var editableRoomName by remember(roomIdentity) { mutableStateOf(roomIdentity.roomName) }
+    var roomSavedHint by remember { mutableStateOf(false) }
+
     var savedDevices by remember { mutableStateOf(store.getPairedDevices()) }
-    var manualCode by remember { mutableStateOf("") }
-    var manualToken by remember { mutableStateOf("") }
+    var manualRoomName by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
-    val qrBitmap = remember(credentials, settings.signalingUrl) {
+    val qrBitmap = remember(roomIdentity, settings.signalingUrl) {
         val payload = PairingQrPayload(
-            roomCode = credentials.first,
-            authToken = credentials.second,
-            deviceName = android.os.Build.MODEL,
+            roomName = roomIdentity.roomName,
+            roomId = roomIdentity.roomId,
+            deviceName = roomIdentity.roomName,
             signalingUrl = settings.signalingUrl
         )
         QrCodeUtils.generateQrBitmap(QrCodeUtils.encodePayload(payload))
     }
 
-    fun completeParentPairing(device: PairedDevice) {
+    fun completeParentJoin(roomName: String, roomId: String, displayName: String) {
         scope.launch {
             busy = true
             errorMessage = null
             val res = BackendConfigClient.registerDevice(
                 baseUrl = store.getSettings().resolveBackendBaseUrl(),
-                roomCode = device.roomCode,
-                authToken = device.authToken,
+                roomId = roomId,
+                roomName = roomName,
                 deviceId = store.getOrCreateDeviceId(),
                 deviceSecret = store.getOrCreateDeviceSecret(),
                 requestedRole = DeviceRole.PARENT_MOBILE,
@@ -110,34 +121,73 @@ fun PairingScreen(
                 isTv = false
             )
             busy = false
-            res.onSuccess {
+            res.onSuccess { reg ->
+                val resolvedName = reg.roomName.ifBlank { roomName }
+                val device = PairedDevice(
+                    roomId = reg.roomId.ifBlank { roomId },
+                    roomName = resolvedName,
+                    deviceName = displayName.ifBlank { resolvedName },
+                    role = "CAMERA",
+                    pairedAtMillis = System.currentTimeMillis()
+                )
                 store.savePairedDevice(device)
                 savedDevices = store.getPairedDevices()
                 onConnectParentToRoom(device)
             }.onFailure { err ->
-                errorMessage = err.message ?: "Povezivanje nije uspelo."
+                errorMessage = err.message ?: "Povezivanje sa sobom nije uspelo."
             }
         }
     }
+
+    var showQrCameraPermDialog by remember { mutableStateOf(false) }
+    var qrPermPermanentlyDenied by remember { mutableStateOf(false) }
 
     val qrScannerLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
         val raw = result.contents ?: return@rememberLauncherForActivityResult
         val parsed = QrCodeUtils.decodePayload(raw)
         if (parsed == null) {
-            errorMessage = "QR kod nije prepoznat kao MakiBaby Sleep uređaj."
+            errorMessage = "QR kod nije prepoznat kao MakiBaby Sleep soba."
         } else {
             if (parsed.signalingUrl.isNotBlank()) {
                 store.saveSettings(settings.copy(signalingUrl = parsed.signalingUrl))
             }
-            val device = PairedDevice(
-                roomCode = parsed.roomCode,
-                authToken = parsed.authToken,
-                deviceName = parsed.deviceName,
-                role = "CAMERA",
-                pairedAtMillis = System.currentTimeMillis()
+            completeParentJoin(
+                roomName = parsed.roomName,
+                roomId = parsed.roomId,
+                displayName = parsed.deviceName
             )
-            completeParentPairing(device)
         }
+    }
+
+    fun launchQrScan() {
+        val opts = ScanOptions().apply {
+            setPrompt("Uperite kameru u QR kod na telefonu u sobi")
+            setBeepEnabled(false)
+            setOrientationLocked(true)
+        }
+        qrScannerLauncher.launch(opts)
+    }
+
+    val qrCameraPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchQrScan()
+        } else {
+            qrPermPermanentlyDenied = isAnyPermissionPermanentlyDenied(context, arrayOf(Manifest.permission.CAMERA))
+            showQrCameraPermDialog = true
+        }
+    }
+
+    if (showQrCameraPermDialog) {
+        PermissionRequiredDialog(
+            title = "Dozvola za kameru je potrebna za QR kod",
+            message = "Kamera se koristi samo za skeniranje QR koda sobe. Ako ne želite da uključite kameru, naziv sobe možete uneti ručno ispod.",
+            permanentlyDenied = qrPermPermanentlyDenied,
+            onRetryRequest = { qrCameraPermLauncher.launch(Manifest.permission.CAMERA) },
+            onOpenSettings = { openAppSettings(context) },
+            onDismiss = { showQrCameraPermDialog = false }
+        )
     }
 
     Box(
@@ -187,7 +237,7 @@ fun PairingScreen(
                             contentColor = if (activeTab == 0) colors.buttonPrimaryFg else colors.textPrimary
                         )
                     ) {
-                        Text("Telefon kod bebe", maxLines = 1)
+                        Text("Bebina soba", maxLines = 1)
                     }
                     Button(
                         onClick = { activeTab = 1 },
@@ -200,7 +250,7 @@ fun PairingScreen(
                             contentColor = if (activeTab == 1) colors.buttonPrimaryFg else colors.textPrimary
                         )
                     ) {
-                        Text("Moj telefon", maxLines = 1)
+                        Text("Roditelj", maxLines = 1)
                     }
                 }
 
@@ -217,12 +267,17 @@ fun PairingScreen(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                text = "Pokažite ovaj QR kod drugom telefonu",
+                                text = "Naziv sobe i QR kod",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.textPrimary
                             )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Roditelji traže ovu sobu po nazivu ili skeniraju QR kod, a vi na kameri odobravate pristup.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
                             Spacer(modifier = Modifier.height(14.dp))
-                            // Always keep white quiet zone around QR code so scanners read reliably in Dark Mode
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(20.dp))
@@ -231,27 +286,75 @@ fun PairingScreen(
                             ) {
                                 Image(
                                     bitmap = qrBitmap.asImageBitmap(),
-                                    contentDescription = "QR kod za uparivanje kamere",
+                                    contentDescription = "QR kod sobe",
                                     modifier = Modifier.size(204.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "Kod sobe: ${credentials.first}",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.textPrimary
+                            Spacer(modifier = Modifier.height(14.dp))
+                            OutlinedTextField(
+                                value = editableRoomName,
+                                onValueChange = {
+                                    editableRoomName = it
+                                    roomSavedHint = false
+                                },
+                                label = { Text("Naziv sobe") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
                             )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            OutlinedButton(
-                                onClick = { credentials = store.rotateCameraCredentials() },
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, colors.cardBorder),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.textPrimary)
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Napravi novi kod")
+                                OutlinedButton(
+                                    onClick = {
+                                        if (editableRoomName.trim().length >= 3) {
+                                            roomIdentity = store.renameCameraRoom(editableRoomName)
+                                            roomSavedHint = true
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, colors.cardBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.textPrimary)
+                                ) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(if (roomSavedHint) "Sačuvano" else "Sačuvaj ime", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        roomIdentity = store.rotateCameraRoom()
+                                        roomSavedHint = false
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, colors.cardBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.textPrimary)
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Novo ime", maxLines = 1)
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Button(
+                                onClick = {
+                                    if (editableRoomName.trim().length >= 3 && editableRoomName.trim() != roomIdentity.roomName) {
+                                        roomIdentity = store.renameCameraRoom(editableRoomName)
+                                    }
+                                    onStartCameraRoom()
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.buttonPrimaryBg,
+                                    contentColor = colors.buttonPrimaryFg
+                                )
+                            ) {
+                                Text("Pokreni Bebinu sobu", fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -268,19 +371,27 @@ fun PairingScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Text(
-                                text = "Skenirajte QR kod sa telefona u sobi",
+                                text = "Pridružite se sobi",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Unesite naziv sobe ili skenirajte QR kod sa kamere. Nije potrebna lozinka — vlasnik sobe će odobriti vaš uređaj.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
                             )
                             Button(
                                 enabled = !busy,
                                 onClick = {
-                                    val opts = ScanOptions().apply {
-                                        setPrompt("Uperite kameru u QR kod na drugom telefonu")
-                                        setBeepEnabled(false)
-                                        setOrientationLocked(true)
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.CAMERA
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        launchQrScan()
+                                    } else {
+                                        qrCameraPermLauncher.launch(Manifest.permission.CAMERA)
                                     }
-                                    qrScannerLauncher.launch(opts)
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -297,22 +408,15 @@ fun PairingScreen(
                             }
 
                             Text(
-                                text = "Ili unesite kod sobe ručno:",
+                                text = "Ili unesite naziv sobe ručno:",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textSecondary
                             )
 
                             OutlinedTextField(
-                                value = manualCode,
-                                onValueChange = { manualCode = it.uppercase() },
-                                label = { Text("Kod sobe (npr. MAKI-XXXXXX)") },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
-                            )
-                            OutlinedTextField(
-                                value = manualToken,
-                                onValueChange = { manualToken = it },
-                                label = { Text("Sigurnosni ključ") },
+                                value = manualRoomName,
+                                onValueChange = { manualRoomName = it },
+                                label = { Text("Naziv sobe (npr. SOBA-XXXXXX)") },
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true
                             )
@@ -328,17 +432,15 @@ fun PairingScreen(
                             OutlinedButton(
                                 enabled = !busy,
                                 onClick = {
-                                    if (manualCode.trim().length < 4 || manualToken.trim().length < 8) {
-                                        errorMessage = "Unesite važeći kod sobe i sigurnosni ključ."
+                                    val cleanName = manualRoomName.trim()
+                                    if (cleanName.length < 3) {
+                                        errorMessage = "Unesite naziv sobe (najmanje 3 znaka)."
                                     } else {
-                                        val device = PairedDevice(
-                                            roomCode = manualCode.trim(),
-                                            authToken = manualToken.trim(),
-                                            deviceName = "Kamera ${manualCode.trim()}",
-                                            role = "CAMERA",
-                                            pairedAtMillis = System.currentTimeMillis()
+                                        completeParentJoin(
+                                            roomName = cleanName,
+                                            roomId = "",
+                                            displayName = cleanName
                                         )
-                                        completeParentPairing(device)
                                     }
                                 },
                                 modifier = Modifier
@@ -347,7 +449,7 @@ fun PairingScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(1.dp, colors.cardBorder)
                             ) {
-                                Text("Poveži ručno")
+                                Text("Zatraži pristup sobi")
                             }
                         }
                     }
@@ -366,7 +468,7 @@ fun PairingScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = "Sačuvani uređaji",
+                                text = "Sačuvane sobe",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.textPrimary
                             )
@@ -380,15 +482,17 @@ fun PairingScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            device.deviceName,
+                                            device.roomName,
                                             fontWeight = FontWeight.SemiBold,
                                             color = colors.textPrimary
                                         )
-                                        Text(
-                                            device.roomCode,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = colors.textSecondary
-                                        )
+                                        if (device.deviceName != device.roomName) {
+                                            Text(
+                                                device.deviceName,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.textSecondary
+                                            )
+                                        }
                                     }
                                     Button(
                                         onClick = { onConnectParentToRoom(device) },
@@ -401,12 +505,12 @@ fun PairingScreen(
                                         Text("Gledaj")
                                     }
                                     IconButton(onClick = {
-                                        store.removePairedDevice(device.roomCode)
+                                        store.removePairedDevice(device.roomName)
                                         savedDevices = store.getPairedDevices()
                                     }) {
                                         Icon(
                                             Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Ukloni uređaj",
+                                            contentDescription = "Ukloni sobu",
                                             tint = colors.statusError
                                         )
                                     }

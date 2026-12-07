@@ -18,9 +18,13 @@ const DEFAULT_STUN_SERVERS = [
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
 
-const rooms = new Map();
+const roomsById = new Map(); // roomId -> room
+const roomKeyToId = new Map(); // normalized roomKey -> roomId
 const castSessions = new Map();
-const ADMIN_STATE_FILE = process.env.ADMIN_STATE_FILE || path.join(__dirname, '.data', 'admin-pin.json');
+
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '.data');
+const ADMIN_STATE_FILE = process.env.ADMIN_STATE_FILE || path.join(DATA_DIR, 'admin-pin.json');
+const ROOMS_STATE_FILE = process.env.ROOMS_STATE_FILE || path.join(DATA_DIR, 'rooms-state.json');
 
 function loadClaimedAdminPin() {
   try {
@@ -44,7 +48,124 @@ function saveClaimedAdminPin(rec) {
   }
 }
 
-let claimedAdminPinRecord = loadClaimedAdminPin(); // { salt, hash }
+let claimedAdminPinRecord = loadClaimedAdminPin();
+
+function normalizeRoomKey(name) {
+  return String(name || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+}
+
+function sanitizeRoomDisplayName(name) {
+  return String(name || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, 48);
+}
+
+function normalizeDeviceType(rawType, role, capabilities) {
+  const upper = String(rawType || '').trim().toUpperCase();
+  if (upper) return upper.slice(0, 32);
+  if (role === 'CAST_RECEIVER') return 'CAST_RECEIVER';
+  if (role === 'PARENT_TV' || capabilities?.isTv === true) return 'ANDROID_TV';
+  if (role === 'CAMERA') return 'CAMERA_DEVICE';
+  return 'ANDROID_PHONE';
+}
+
+function loadRoomsState() {
+  try {
+    if (!fs.existsSync(ROOMS_STATE_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(ROOMS_STATE_FILE, 'utf8'));
+    if (!Array.isArray(raw?.rooms)) return;
+
+    for (const r of raw.rooms) {
+      if (!r?.roomId || !r?.roomName || !r?.ownerDeviceId || !r?.ownerSecretHash) continue;
+      const roomKey = normalizeRoomKey(r.roomName);
+      if (!roomKey) continue;
+
+      const approvedDevices = new Map();
+      if (Array.isArray(r.approvedDevices)) {
+        for (const d of r.approvedDevices) {
+          if (d?.deviceId) {
+            approvedDevices.set(d.deviceId, {
+              deviceId: d.deviceId,
+              secretHash: d.secretHash || null,
+              role: d.role || 'PARENT_MOBILE',
+              deviceName: String(d.deviceName || 'Uređaj').slice(0, 60),
+              deviceType: String(d.deviceType || 'ANDROID_PHONE').slice(0, 32),
+              approvedAt: Number(d.approvedAt || Date.now()),
+              lastSeen: Number(d.lastSeen || Date.now()),
+            });
+          }
+        }
+      }
+
+      const blockedDevices = new Map();
+      if (Array.isArray(r.blockedDevices)) {
+        for (const b of r.blockedDevices) {
+          if (b?.deviceId) {
+            blockedDevices.set(b.deviceId, {
+              deviceId: b.deviceId,
+              role: b.role || 'PARENT_MOBILE',
+              deviceName: String(b.deviceName || 'Blokirani uređaj').slice(0, 60),
+              deviceType: String(b.deviceType || 'ANDROID_PHONE').slice(0, 32),
+              blockedAt: Number(b.blockedAt || Date.now()),
+            });
+          }
+        }
+      }
+
+      const room = {
+        roomId: r.roomId,
+        roomName: sanitizeRoomDisplayName(r.roomName),
+        roomKey,
+        ownerDeviceId: r.ownerDeviceId,
+        ownerSecretHash: r.ownerSecretHash,
+        ownerDeviceName: String(r.ownerDeviceName || 'Bebi kamera').slice(0, 60),
+        camera: null,
+        parents: new Map(),
+        pendingRequests: new Map(),
+        approvedDevices,
+        blockedDevices,
+        createdAt: Number(r.createdAt || Date.now()),
+        lastActivity: Number(r.lastActivity || Date.now()),
+      };
+      roomsById.set(room.roomId, room);
+      roomKeyToId.set(room.roomKey, room.roomId);
+    }
+  } catch {
+    // ignore corrupt state file
+  }
+}
+
+function saveRoomsState() {
+  try {
+    fs.mkdirSync(path.dirname(ROOMS_STATE_FILE), { recursive: true, mode: 0o700 });
+    const serialized = {
+      version: 1,
+      savedAt: Date.now(),
+      rooms: Array.from(roomsById.values()).map((room) => ({
+        roomId: room.roomId,
+        roomName: room.roomName,
+        ownerDeviceId: room.ownerDeviceId,
+        ownerSecretHash: room.ownerSecretHash,
+        ownerDeviceName: room.ownerDeviceName,
+        createdAt: room.createdAt,
+        lastActivity: room.lastActivity,
+        approvedDevices: Array.from(room.approvedDevices.values()),
+        blockedDevices: Array.from(room.blockedDevices.values()),
+      })),
+    };
+    const tmpFile = `${ROOMS_STATE_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(serialized), { mode: 0o600 });
+    fs.renameSync(tmpFile, ROOMS_STATE_FILE);
+  } catch {
+    // keep in-memory if filesystem is read-only
+  }
+}
+
+loadRoomsState();
 
 function hashSecret(val) {
   return crypto.createHash('sha256').update(String(val)).digest('hex');
@@ -213,152 +334,283 @@ async function fetchShortLivedIceServers() {
   };
 }
 
-function getOrCreateRoom(roomCode, tokenHash, allowCreate = true) {
-  let room = rooms.get(roomCode);
-  if (!room && allowCreate) {
-    room = {
-      roomCode,
-      tokenHash,
-      camera: null,
-      parents: new Map(), // peerId -> { id, deviceId, deviceName, role, ws, joinedAt }
-      trustedDevices: new Map(), // deviceId -> { deviceId, secretHash, role, deviceName, pairedAt, lastSeen, revoked }
-      revokedDeviceIds: new Set(),
-      createdAt: Date.now(),
-      lastActivity: Date.now(),
-    };
-    rooms.set(roomCode, room);
+function findRoom({ roomId, roomName, roomCode }) {
+  const id = String(roomId || '').trim();
+  if (id && roomsById.has(id)) {
+    return roomsById.get(id);
   }
-  return room;
+  const key = normalizeRoomKey(roomName || roomCode || '');
+  if (key && roomKeyToId.has(key)) {
+    return roomsById.get(roomKeyToId.get(key)) || null;
+  }
+  return null;
 }
 
-function listTrustedDevicesSummary(room) {
-  return Array.from(room.trustedDevices.values()).map((d) => ({
-    deviceId: d.deviceId,
-    deviceName: d.deviceName,
-    role: d.role,
-    pairedAt: d.pairedAt,
-    lastSeen: d.lastSeen,
-    revoked: d.revoked,
-    online:
-      (room.camera?.deviceId === d.deviceId) ||
-      Array.from(room.parents.values()).some((p) => p.deviceId === d.deviceId),
-  }));
-}
-
-function broadcastTrustedDevices(room) {
-  const list = listTrustedDevicesSummary(room);
-  if (room.camera) {
-    safeSend(room.camera.ws, { type: 'trusted-devices', devices: list });
-  }
+function buildOwnerRoomDevicesPayload(room) {
+  const activeParentByDeviceId = new Map();
   for (const p of room.parents.values()) {
-    if (p.role === 'PARENT_MOBILE') {
-      safeSend(p.ws, { type: 'trusted-devices', devices: list });
-    }
-  }
-}
-
-function authorizeAndRegisterDevice(room, { deviceId, deviceSecret, requestedRole, deviceName, capabilities }) {
-  if (!deviceId || deviceId.length < 6) {
-    return { ok: false, code: 'INVALID_DEVICE', message: 'Nedostaje identifikator uređaja.' };
-  }
-  if (room.revokedDeviceIds.has(deviceId)) {
-    return { ok: false, code: 'DEVICE_REVOKED', message: 'Ovaj uređaj je uklonjen i nema više pristup kameri.' };
+    activeParentByDeviceId.set(p.deviceId, p);
   }
 
-  const normalizedRole = normalizeRole(requestedRole, capabilities);
-  if (!normalizedRole || !VALID_ROLES.has(normalizedRole)) {
-    return { ok: false, code: 'INVALID_ROLE', message: 'Nepoznata uloga uređaja.' };
+  const connectedViewers = Array.from(room.approvedDevices.values()).map((d) => {
+    const activePeer = activeParentByDeviceId.get(d.deviceId);
+    return {
+      deviceId: d.deviceId,
+      deviceName: activePeer?.deviceName || d.deviceName,
+      deviceType: activePeer?.deviceType || d.deviceType,
+      role: d.role,
+      online: Boolean(activePeer),
+      watching: Boolean(activePeer),
+      connectedAt: activePeer?.connectedAt || null,
+      approvedAt: d.approvedAt,
+      lastSeen: activePeer ? Date.now() : d.lastSeen,
+    };
+  });
+
+  // Also include ephemeral CAST_RECEIVER peers currently watching
+  for (const p of room.parents.values()) {
+    if (p.role === 'CAST_RECEIVER' && !room.approvedDevices.has(p.deviceId)) {
+      connectedViewers.push({
+        deviceId: p.deviceId,
+        deviceName: p.deviceName,
+        deviceType: p.deviceType || 'CAST_RECEIVER',
+        role: p.role,
+        online: true,
+        watching: true,
+        connectedAt: p.connectedAt,
+        approvedAt: p.connectedAt,
+        lastSeen: Date.now(),
+      });
+    }
   }
 
-  const secretHash = deviceSecret ? hashSecret(deviceSecret) : null;
-  const existing = room.trustedDevices.get(deviceId);
+  const pendingRequests = Array.from(room.pendingRequests.values()).map((req) => ({
+    deviceId: req.deviceId,
+    deviceName: req.deviceName,
+    deviceType: req.deviceType,
+    role: req.role,
+    requestedAt: req.requestedAt,
+  }));
 
-  if (existing) {
-    if (existing.revoked) {
-      return { ok: false, code: 'DEVICE_REVOKED', message: 'Pristup ovom uređaju je opozvan.' };
-    }
-    if (existing.secretHash && secretHash && existing.secretHash !== secretHash) {
-      return { ok: false, code: 'DEVICE_IMPERSONATION', message: 'Neispravan potpis uređaja.' };
-    }
-    // Strict security invariant: TV device can NEVER escalate to CAMERA or PARENT_MOBILE
-    if (existing.role === 'PARENT_TV' && normalizedRole !== 'PARENT_TV') {
-      return {
-        ok: false,
-        code: 'ROLE_ESCALATION_FORBIDDEN',
-        message: 'TV uređaj može raditi isključivo u režimu roditeljskog pregleda.',
-      };
-    }
-    if (existing.role !== normalizedRole) {
-      return {
-        ok: false,
-        code: 'ROLE_MISMATCH',
-        message: 'Uloga ovog uređaja je zaključana. Uklonite uređaj pa ga ponovo uparite za drugu ulogu.',
-      };
-    }
-    existing.lastSeen = Date.now();
-    if (deviceName) existing.deviceName = deviceName.slice(0, 60);
-    return { ok: true, role: existing.role, device: existing };
-  }
+  const blockedDevices = Array.from(room.blockedDevices.values()).map((b) => ({
+    deviceId: b.deviceId,
+    deviceName: b.deviceName,
+    deviceType: b.deviceType,
+    role: b.role,
+    blockedAt: b.blockedAt,
+  }));
 
-  const record = {
-    deviceId,
-    secretHash,
-    role: normalizedRole,
-    deviceName: String(deviceName || normalizedRole).slice(0, 60),
-    pairedAt: Date.now(),
-    lastSeen: Date.now(),
-    revoked: false,
+  return {
+    type: 'room-devices',
+    roomId: room.roomId,
+    roomName: room.roomName,
+    connectedViewers,
+    pendingRequests,
+    blockedDevices,
   };
-  room.trustedDevices.set(deviceId, record);
-  return { ok: true, role: record.role, device: record };
 }
 
-function revokeDeviceInRoom(room, targetDeviceId) {
-  room.revokedDeviceIds.add(targetDeviceId);
-  const rec = room.trustedDevices.get(targetDeviceId);
-  if (rec) rec.revoked = true;
+// Strictly send room management & viewer state to the CAMERA owner ONLY!
+function notifyOwnerRoomDevices(room) {
+  if (room.camera && room.camera.deviceId === room.ownerDeviceId) {
+    safeSend(room.camera.ws, buildOwnerRoomDevicesPayload(room));
+  }
+}
 
+function disconnectActivePeersForDevice(room, targetDeviceId, message, wsCloseCode, eventType) {
   for (const [pid, parent] of room.parents.entries()) {
     if (parent.deviceId === targetDeviceId) {
       safeSend(parent.ws, {
-        type: 'device-revoked',
-        message: 'Roditelj je uklonio pristup ovom uređaju.',
+        type: eventType,
+        code: eventType === 'device-blocked' ? 'DEVICE_BLOCKED' : 'DEVICE_REVOKED',
+        message,
       });
       try {
-        parent.ws.close(4003, 'Device revoked');
+        parent.ws.close(wsCloseCode, eventType);
       } catch {
         // ignore
       }
       room.parents.delete(pid);
       if (room.camera) {
-        safeSend(room.camera.ws, { type: 'parent-left', parentPeerId: pid });
+        safeSend(room.camera.ws, { type: 'parent-left', parentPeerId: pid, deviceId: targetDeviceId });
       }
     }
   }
 
-  if (room.camera && room.camera.deviceId === targetDeviceId) {
-    safeSend(room.camera.ws, {
-      type: 'device-revoked',
-      message: 'Pristup ovom kamera uređaju je uklonjen.',
+  const pending = room.pendingRequests.get(targetDeviceId);
+  if (pending) {
+    safeSend(pending.ws, {
+      type: eventType,
+      code: eventType === 'device-blocked' ? 'DEVICE_BLOCKED' : 'DEVICE_REVOKED',
+      message,
     });
     try {
-      room.camera.ws.close(4003, 'Device revoked');
+      pending.ws.close(wsCloseCode, eventType);
     } catch {
       // ignore
     }
-    room.camera = null;
+    room.pendingRequests.delete(targetDeviceId);
   }
+}
 
+function revokeDeviceInRoom(room, targetDeviceId) {
+  if (!targetDeviceId || targetDeviceId === room.ownerDeviceId) return false;
+  room.approvedDevices.delete(targetDeviceId);
+  disconnectActivePeersForDevice(
+    room,
+    targetDeviceId,
+    'Vlasnik sobe je uklonio pristup ovom uređaju.',
+    4003,
+    'device-revoked'
+  );
   for (const [tokenId, cs] of castSessions.entries()) {
-    if (cs.roomCode === room.roomCode && cs.issuedByDeviceId === targetDeviceId) {
+    if (
+      cs.roomId === room.roomId &&
+      (cs.issuedByDeviceId === targetDeviceId || `cast-${tokenId}` === targetDeviceId)
+    ) {
       castSessions.delete(tokenId);
     }
   }
-
-  broadcastTrustedDevices(room);
+  saveRoomsState();
+  notifyOwnerRoomDevices(room);
+  return true;
 }
 
-// Serve static Google Cast Web Receiver if bundled next to server or in ../../cast-receiver
+function blockDeviceInRoom(room, targetDeviceId) {
+  if (!targetDeviceId || targetDeviceId === room.ownerDeviceId) return false;
+  const approvedRec = room.approvedDevices.get(targetDeviceId);
+  const pendingRec = room.pendingRequests.get(targetDeviceId);
+  const activePeer = Array.from(room.parents.values()).find((p) => p.deviceId === targetDeviceId);
+  const existingBlocked = room.blockedDevices.get(targetDeviceId);
+
+  room.blockedDevices.set(targetDeviceId, {
+    deviceId: targetDeviceId,
+    role: approvedRec?.role || pendingRec?.role || activePeer?.role || existingBlocked?.role || 'PARENT_MOBILE',
+    deviceName: approvedRec?.deviceName || pendingRec?.deviceName || activePeer?.deviceName || existingBlocked?.deviceName || 'Uređaj',
+    deviceType: approvedRec?.deviceType || pendingRec?.deviceType || activePeer?.deviceType || existingBlocked?.deviceType || 'ANDROID_PHONE',
+    blockedAt: Date.now(),
+  });
+
+  room.approvedDevices.delete(targetDeviceId);
+  disconnectActivePeersForDevice(
+    room,
+    targetDeviceId,
+    'Vlasnik sobe je blokirao ovaj uređaj.',
+    4004,
+    'device-blocked'
+  );
+
+  for (const [tokenId, cs] of castSessions.entries()) {
+    if (
+      cs.roomId === room.roomId &&
+      (cs.issuedByDeviceId === targetDeviceId || `cast-${tokenId}` === targetDeviceId)
+    ) {
+      castSessions.delete(tokenId);
+    }
+  }
+  saveRoomsState();
+  notifyOwnerRoomDevices(room);
+  return true;
+}
+
+function unblockDeviceInRoom(room, targetDeviceId) {
+  if (!targetDeviceId) return false;
+  const removed = room.blockedDevices.delete(targetDeviceId);
+  if (removed) {
+    saveRoomsState();
+    notifyOwnerRoomDevices(room);
+  }
+  return removed;
+}
+
+function promotePendingViewerToApproved(room, targetDeviceId) {
+  const pending = room.pendingRequests.get(targetDeviceId);
+  if (!pending) return null;
+
+  const approvedRecord = {
+    deviceId: pending.deviceId,
+    secretHash: pending.secretHash,
+    role: pending.role,
+    deviceName: pending.deviceName,
+    deviceType: pending.deviceType,
+    approvedAt: Date.now(),
+    lastSeen: Date.now(),
+  };
+  room.approvedDevices.set(pending.deviceId, approvedRecord);
+  room.pendingRequests.delete(targetDeviceId);
+
+  if (pending.ws && pending.ws.readyState === WebSocket.OPEN) {
+    // Replace any stale peer entry with same deviceId
+    for (const [pid, existingPeer] of room.parents.entries()) {
+      if (existingPeer.deviceId === pending.deviceId) {
+        room.parents.delete(pid);
+      }
+    }
+
+    const peer = {
+      id: pending.peerId,
+      deviceId: pending.deviceId,
+      deviceName: pending.deviceName,
+      deviceType: pending.deviceType,
+      role: pending.role,
+      ws: pending.ws,
+      joinedAt: Date.now(),
+      connectedAt: Date.now(),
+    };
+    room.parents.set(pending.peerId, peer);
+
+    if (typeof pending.onApproved === 'function') {
+      pending.onApproved();
+    }
+
+    safeSend(pending.ws, {
+      type: 'access-approved',
+      status: 'approved',
+      roomId: room.roomId,
+      roomName: room.roomName,
+      peerId: pending.peerId,
+      deviceId: pending.deviceId,
+      role: pending.role,
+      cameraOnline: Boolean(room.camera),
+      cameraPeerId: room.camera?.id ?? null,
+      cameraName: room.camera?.deviceName ?? null,
+    });
+
+    if (room.camera) {
+      safeSend(room.camera.ws, {
+        type: 'parent-joined',
+        parentPeerId: pending.peerId,
+        parentRole: pending.role,
+        deviceId: pending.deviceId,
+        deviceName: pending.deviceName,
+        deviceType: pending.deviceType,
+      });
+    }
+  }
+
+  saveRoomsState();
+  notifyOwnerRoomDevices(room);
+  return approvedRecord;
+}
+
+function rejectPendingViewer(room, targetDeviceId) {
+  const pending = room.pendingRequests.get(targetDeviceId);
+  if (!pending) return false;
+  room.pendingRequests.delete(targetDeviceId);
+  safeSend(pending.ws, {
+    type: 'access-rejected',
+    code: 'ACCESS_REJECTED',
+    message: 'Vlasnik sobe je odbio zahtev za pristup.',
+  });
+  try {
+    pending.ws.close(4005, 'Access rejected');
+  } catch {
+    // ignore
+  }
+  notifyOwnerRoomDevices(room);
+  return true;
+}
+
 function resolveCastReceiverDir() {
   const candidates = [
     path.join(__dirname, 'cast-receiver'),
@@ -367,16 +619,23 @@ function resolveCastReceiverDir() {
   return candidates.find((p) => fs.existsSync(path.join(p, 'index.html'))) || null;
 }
 
+// Keep rooms that have approved or blocked devices; prune only truly empty transient rooms after 24h
 const cleanupTimer = setInterval(() => {
   const now = Date.now();
-  for (const [code, room] of rooms.entries()) {
-    if (!room.camera && room.parents.size === 0 && now - room.lastActivity > 6 * 3600 * 1000) {
-      rooms.delete(code);
+  let changed = false;
+  for (const [rid, room] of roomsById.entries()) {
+    const noActivePeers = !room.camera && room.parents.size === 0 && room.pendingRequests.size === 0;
+    const noStoredAccess = room.approvedDevices.size === 0 && room.blockedDevices.size === 0;
+    if (noActivePeers && noStoredAccess && now - room.lastActivity > 24 * 3600 * 1000) {
+      roomsById.delete(rid);
+      roomKeyToId.delete(room.roomKey);
+      changed = true;
     }
   }
   for (const [cid, cs] of castSessions.entries()) {
     if (now > cs.exp) castSessions.delete(cid);
   }
+  if (changed) saveRoomsState();
 }, 10 * 60 * 1000);
 
 const server = http.createServer(async (req, res) => {
@@ -404,7 +663,7 @@ const server = http.createServer(async (req, res) => {
       {
         status: 'ok',
         service: 'makibaby-sleep-signaling',
-        rooms: rooms.size,
+        rooms: roomsById.size,
         turnConfigured: isTurnConfigured(),
         castConfigured: Boolean((process.env.CAST_RECEIVER_APP_ID || '').trim()),
         uptimeSec: Math.round(process.uptime()),
@@ -443,17 +702,41 @@ const server = http.createServer(async (req, res) => {
       if (body.castToken) {
         const claims = verifySignedToken(body.castToken);
         if (claims && claims.role === 'CAST_RECEIVER' && castSessions.has(claims.castSessionId)) {
-          authorized = true;
+          const room = roomsById.get(claims.roomId);
+          const castDeviceId = `cast-${claims.castSessionId}`;
+          if (!room || (!room.blockedDevices.has(claims.issuedByDeviceId) && !room.blockedDevices.has(castDeviceId))) {
+            authorized = true;
+          }
         }
       } else {
-        const roomCode = String(body.roomCode || '').trim().toUpperCase();
-        const authToken = String(body.authToken || '').trim();
         const deviceId = String(body.deviceId || '').trim();
-        if (roomCode.length >= 4 && authToken.length >= 8) {
-          const room = rooms.get(roomCode);
-          if (!room) {
-            authorized = true; // Initial room join pre-flight
-          } else if (room.tokenHash === hashSecret(authToken) && !room.revokedDeviceIds.has(deviceId)) {
+        const deviceSecret = String(body.deviceSecret || '').trim();
+        const room = findRoom({
+          roomId: body.roomId,
+          roomName: body.roomName,
+          roomCode: body.roomCode,
+        });
+
+        if (!room) {
+          // Preflight diagnostics before room creation requires a valid device identity
+          if (deviceId.length >= 6 && deviceSecret.length >= 8) {
+            authorized = true;
+          }
+        } else if (room.blockedDevices.has(deviceId)) {
+          authorized = false;
+        } else if (
+          room.ownerDeviceId === deviceId &&
+          deviceSecret &&
+          timingSafeStrEqual(room.ownerSecretHash, hashSecret(deviceSecret))
+        ) {
+          authorized = true;
+        } else {
+          const approved = room.approvedDevices.get(deviceId);
+          if (
+            approved &&
+            (!approved.secretHash ||
+              (deviceSecret && timingSafeStrEqual(approved.secretHash, hashSecret(deviceSecret))))
+          ) {
             authorized = true;
           }
         }
@@ -472,36 +755,115 @@ const server = http.createServer(async (req, res) => {
   if (urlPath === '/api/devices/register' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const roomCode = String(body.roomCode || '').trim().toUpperCase();
-      const authToken = String(body.authToken || '').trim();
+      const roomName = sanitizeRoomDisplayName(body.roomName || body.roomCode || '');
+      const roomKey = normalizeRoomKey(roomName);
+      const roomId = String(body.roomId || '').trim();
       const deviceId = String(body.deviceId || '').trim();
       const deviceSecret = String(body.deviceSecret || '').trim();
-      const deviceName = String(body.deviceName || '').trim();
-      const capabilities = body.capabilities || {};
+      const deviceName = String(body.deviceName || '').trim().slice(0, 60);
+      const capabilities = body.capabilities && typeof body.capabilities === 'object' ? body.capabilities : {};
+      const requestedRole = normalizeRole(body.role, capabilities);
+      const deviceType = normalizeDeviceType(body.deviceType, requestedRole, capabilities);
 
-      if (roomCode.length < 4 || authToken.length < 8) {
-        return sendJson(res, 400, { error: 'Nedostaje kod sobe ili sigurnosni token.' });
+      if (!requestedRole || !VALID_ROLES.has(requestedRole)) {
+        return sendJson(res, 400, { error: 'Nepoznata uloga uređaja.' });
       }
-      const tokenHash = hashSecret(authToken);
-      const room = getOrCreateRoom(roomCode, tokenHash, true);
-      if (room.tokenHash !== tokenHash) {
-        return sendJson(res, 403, { error: 'Neispravan sigurnosni token za ovu sobu.' });
+      if (deviceId.length < 6 || deviceSecret.length < 8) {
+        return sendJson(res, 400, { error: 'Nedostaje identifikator ili potpis uređaja.' });
       }
-      const reg = authorizeAndRegisterDevice(room, {
-        deviceId,
-        deviceSecret,
-        requestedRole: body.role,
-        deviceName,
-        capabilities,
-      });
-      if (!reg.ok) {
-        return sendJson(res, 403, { error: reg.message, code: reg.code });
+      if (roomKey.length < 3 && !roomId) {
+        return sendJson(res, 400, { error: 'Unesite naziv sobe (najmanje 3 znaka).' });
       }
-      broadcastTrustedDevices(room);
+
+      const secretHash = hashSecret(deviceSecret);
+      let room = findRoom({ roomId, roomName });
+
+      if (requestedRole === 'CAMERA') {
+        if (room) {
+          if (room.ownerDeviceId !== deviceId || !timingSafeStrEqual(room.ownerSecretHash, secretHash)) {
+            return sendJson(res, 403, {
+              error: 'Soba sa tim imenom već pripada drugom uređaju.',
+              code: 'ROOM_NAME_TAKEN',
+            });
+          }
+        } else {
+          const newRoomId = roomId || crypto.randomUUID();
+          room = {
+            roomId: newRoomId,
+            roomName,
+            roomKey,
+            ownerDeviceId: deviceId,
+            ownerSecretHash: secretHash,
+            ownerDeviceName: deviceName || 'Bebi kamera',
+            camera: null,
+            parents: new Map(),
+            pendingRequests: new Map(),
+            approvedDevices: new Map(),
+            blockedDevices: new Map(),
+            createdAt: Date.now(),
+            lastActivity: Date.now(),
+          };
+          roomsById.set(room.roomId, room);
+          roomKeyToId.set(room.roomKey, room.roomId);
+          saveRoomsState();
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          role: 'CAMERA',
+          status: 'owner',
+          roomId: room.roomId,
+          roomName: room.roomName,
+        });
+      }
+
+      if (!room) {
+        return sendJson(res, 404, {
+          error: 'Soba nije pronađena. Proverite naziv sobe ili pokrenite kameru u bebinoj sobi.',
+          code: 'ROOM_NOT_FOUND',
+        });
+      }
+
+      if (room.blockedDevices.has(deviceId)) {
+        return sendJson(res, 403, {
+          error: 'Ovaj uređaj je blokiran od strane vlasnika sobe.',
+          code: 'DEVICE_BLOCKED',
+        });
+      }
+
+      const approved = room.approvedDevices.get(deviceId);
+      if (approved) {
+        if (approved.secretHash && !timingSafeStrEqual(approved.secretHash, secretHash)) {
+          return sendJson(res, 403, { error: 'Neispravan potpis uređaja.', code: 'DEVICE_IMPERSONATION' });
+        }
+        if (approved.role === 'PARENT_TV' && requestedRole !== 'PARENT_TV') {
+          return sendJson(res, 403, {
+            error: 'TV uređaj može raditi isključivo u režimu roditeljskog pregleda.',
+            code: 'ROLE_ESCALATION_FORBIDDEN',
+          });
+        }
+        if (approved.role !== requestedRole) {
+          return sendJson(res, 403, { error: 'Uloga ovog uređaja je zaključana.', code: 'ROLE_MISMATCH' });
+        }
+        approved.lastSeen = Date.now();
+        if (deviceName) approved.deviceName = deviceName;
+        approved.deviceType = deviceType;
+        saveRoomsState();
+        return sendJson(res, 200, {
+          ok: true,
+          role: approved.role,
+          status: 'approved',
+          roomId: room.roomId,
+          roomName: room.roomName,
+        });
+      }
+
+      // Not yet approved: viewer will submit WebSocket access request to owner
       return sendJson(res, 200, {
         ok: true,
-        role: reg.role,
-        trustedDevices: reg.role === 'PARENT_TV' ? [] : listTrustedDevicesSummary(room),
+        role: requestedRole,
+        status: 'pending',
+        roomId: room.roomId,
+        roomName: room.roomName,
       });
     } catch {
       return sendJson(res, 400, { error: 'Neispravan zahtev za registraciju.' });
@@ -511,25 +873,27 @@ const server = http.createServer(async (req, res) => {
   if (urlPath === '/api/devices/revoke' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const roomCode = String(body.roomCode || '').trim().toUpperCase();
-      const authToken = String(body.authToken || '').trim();
       const actorDeviceId = String(body.actorDeviceId || '').trim();
       const actorSecret = String(body.actorSecret || '').trim();
       const targetDeviceId = String(body.targetDeviceId || '').trim();
 
-      const room = rooms.get(roomCode);
-      if (!room || room.tokenHash !== hashSecret(authToken)) {
-        return sendJson(res, 403, { error: 'Pristup nije odobren.' });
+      const room = findRoom({
+        roomId: body.roomId,
+        roomName: body.roomName,
+        roomCode: body.roomCode,
+      });
+      if (!room) {
+        return sendJson(res, 404, { error: 'Soba nije pronađena.' });
       }
-      const actor = room.trustedDevices.get(actorDeviceId);
-      if (!actor || actor.revoked || (actor.secretHash && actor.secretHash !== hashSecret(actorSecret))) {
-        return sendJson(res, 403, { error: 'Uređaj nije autentifikovan.' });
-      }
-      if (actor.role !== 'PARENT_MOBILE' && actor.role !== 'CAMERA') {
-        return sendJson(res, 403, { error: 'TV uređaj ne može upravljati drugim uređajima.' });
+      if (
+        room.ownerDeviceId !== actorDeviceId ||
+        !actorSecret ||
+        !timingSafeStrEqual(room.ownerSecretHash, hashSecret(actorSecret))
+      ) {
+        return sendJson(res, 403, { error: 'Samo vlasnik kamere može upravljati uređajima.' });
       }
       revokeDeviceInRoom(room, targetDeviceId);
-      return sendJson(res, 200, { ok: true, trustedDevices: listTrustedDevicesSummary(room) });
+      return sendJson(res, 200, { ok: true });
     } catch {
       return sendJson(res, 400, { error: 'Neispravan zahtev.' });
     }
@@ -538,32 +902,50 @@ const server = http.createServer(async (req, res) => {
   if (urlPath === '/api/cast/session' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const roomCode = String(body.roomCode || '').trim().toUpperCase();
-      const authToken = String(body.authToken || '').trim();
       const actorDeviceId = String(body.actorDeviceId || '').trim();
-      const room = rooms.get(roomCode);
-      if (!room || room.tokenHash !== hashSecret(authToken)) {
-        return sendJson(res, 403, { error: 'Neovlašćen zahtev za Cast sesiju.' });
+      const actorSecret = String(body.actorSecret || '').trim();
+      const room = findRoom({
+        roomId: body.roomId,
+        roomName: body.roomName,
+        roomCode: body.roomCode,
+      });
+      if (!room) {
+        return sendJson(res, 404, { error: 'Soba nije pronađena.' });
       }
-      const actor = room.trustedDevices.get(actorDeviceId);
-      if (!actor || actor.revoked || actor.role !== 'PARENT_MOBILE') {
-        return sendJson(res, 403, { error: 'Samo roditeljski telefon može pokrenuti Google Cast.' });
+      if (room.blockedDevices.has(actorDeviceId)) {
+        return sendJson(res, 403, { error: 'Ovaj uređaj je blokiran.' });
+      }
+      const actor = room.approvedDevices.get(actorDeviceId);
+      if (
+        !actor ||
+        actor.role !== 'PARENT_MOBILE' ||
+        (actor.secretHash && (!actorSecret || !timingSafeStrEqual(actor.secretHash, hashSecret(actorSecret))))
+      ) {
+        return sendJson(res, 403, { error: 'Samo odobreni roditeljski telefon može pokrenuti Google Cast.' });
       }
       const castSessionId = crypto.randomUUID();
       const exp = Date.now() + 30 * 60 * 1000;
       const castToken = signToken({
         castSessionId,
-        roomCode,
+        roomId: room.roomId,
+        roomName: room.roomName,
         role: 'CAST_RECEIVER',
         issuedByDeviceId: actorDeviceId,
         exp,
       });
-      castSessions.set(castSessionId, { roomCode, issuedByDeviceId: actorDeviceId, exp });
+      castSessions.set(castSessionId, {
+        roomId: room.roomId,
+        roomName: room.roomName,
+        issuedByDeviceId: actorDeviceId,
+        exp,
+      });
       const base = getBaseUrl(req);
       return sendJson(res, 200, {
         castToken,
         castSessionId,
-        roomCode,
+        roomId: room.roomId,
+        roomCode: room.roomName,
+        roomName: room.roomName,
         signalingWsUrl: toWsUrl(base),
         iceEndpoint: `${base}/api/ice-credentials`,
         expiresAt: exp,
@@ -623,7 +1005,6 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // Google Cast Web Receiver static hosting (/cast-receiver/*)
   if (urlPath === '/cast-receiver' || urlPath.startsWith('/cast-receiver/')) {
     const receiverDir = resolveCastReceiverDir();
     if (receiverDir) {
@@ -657,10 +1038,11 @@ const server = http.createServer(async (req, res) => {
 const wss = new WebSocketServer({ server, path: '/ws' });
 
 wss.on('connection', (ws) => {
-  let boundRoom = null;
+  let boundRoomId = null;
   let boundPeerId = null;
   let boundDeviceId = null;
   let boundRole = null;
+  let boundApproved = false;
   let isAlive = true;
 
   ws.on('pong', () => {
@@ -682,17 +1064,12 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'join') {
-      let roomCode = String(msg.roomCode || '').trim().toUpperCase();
-      const authToken = String(msg.authToken || '').trim();
       const castToken = String(msg.castToken || '').trim();
       const peerId = String(msg.peerId || crypto.randomUUID());
-      const deviceId = String(msg.deviceId || peerId).trim();
+      const deviceId = String(msg.deviceId || '').trim();
       const deviceSecret = String(msg.deviceSecret || '').trim();
       const capabilities = msg.capabilities && typeof msg.capabilities === 'object' ? msg.capabilities : {};
-      let deviceName = String(msg.deviceName || 'MakiBaby uređaj').slice(0, 60);
-
-      let room = null;
-      let verifiedRole = null;
+      let deviceName = String(msg.deviceName || 'MakiBaby uređaj').trim().slice(0, 60) || 'MakiBaby uređaj';
 
       if (castToken) {
         const claims = verifySignedToken(castToken);
@@ -700,134 +1077,377 @@ wss.on('connection', (ws) => {
           safeSend(ws, { type: 'error', code: 'UNAUTHORIZED', message: 'Cast sesija je istekla ili nije važeća.' });
           return;
         }
-        roomCode = claims.roomCode;
-        room = rooms.get(roomCode);
-        if (!room) {
+        const room = roomsById.get(claims.roomId);
+        const castDeviceId = `cast-${claims.castSessionId}`;
+        if (!room || room.blockedDevices.has(claims.issuedByDeviceId) || room.blockedDevices.has(castDeviceId)) {
           safeSend(ws, { type: 'error', code: 'ROOM_NOT_FOUND', message: 'Kamera trenutno nije povezana.' });
           return;
         }
-        verifiedRole = 'CAST_RECEIVER';
-        deviceName = 'TV (Google Cast)';
-      } else {
-        if (!roomCode || roomCode.length < 4 || !authToken || authToken.length < 8) {
-          safeSend(ws, {
-            type: 'error',
-            code: 'INVALID_JOIN',
-            message: 'Nedostaje kod sobe ili sigurnosni ključ.',
-          });
-          return;
-        }
+        boundRoomId = room.roomId;
+        boundPeerId = peerId;
+        boundDeviceId = castDeviceId;
+        boundRole = 'CAST_RECEIVER';
+        boundApproved = true;
+        room.lastActivity = Date.now();
 
-        const tokenHash = hashSecret(authToken);
-        room = getOrCreateRoom(roomCode, tokenHash, true);
-
-        if (room.tokenHash !== tokenHash) {
-          const hasPeers = Boolean(room.camera) || room.parents.size > 0;
-          const requestedNorm = normalizeRole(msg.role, capabilities);
-          if (requestedNorm === 'CAMERA' && !hasPeers) {
-            room.tokenHash = tokenHash;
-          } else {
-            safeSend(ws, {
-              type: 'error',
-              code: 'UNAUTHORIZED',
-              message: 'Neispravan sigurnosni ključ za ovu sobu.',
-            });
-            return;
-          }
-        }
-
-        const authRes = authorizeAndRegisterDevice(room, {
-          deviceId,
-          deviceSecret,
-          requestedRole: msg.role,
-          deviceName,
-          capabilities,
-        });
-        if (!authRes.ok) {
-          safeSend(ws, { type: 'error', code: authRes.code, message: authRes.message });
-          return;
-        }
-        verifiedRole = authRes.role;
-      }
-
-      room.lastActivity = Date.now();
-      boundRoom = roomCode;
-      boundPeerId = peerId;
-      boundDeviceId = deviceId;
-      boundRole = verifiedRole;
-
-      if (verifiedRole === 'CAMERA') {
-        if (room.camera && room.camera.id !== peerId) {
-          safeSend(room.camera.ws, {
-            type: 'session-replaced',
-            message: 'Druga kamera sesija je preuzela ovu sobu.',
-          });
-        }
-        room.camera = { id: peerId, deviceId, deviceName, role: 'CAMERA', ws, joinedAt: Date.now() };
-        safeSend(ws, {
-          type: 'joined',
-          roomCode,
-          peerId,
-          deviceId,
-          role: verifiedRole,
-          parents: Array.from(room.parents.values()).map((p) => ({
-            peerId: p.id,
-            deviceId: p.deviceId,
-            deviceName: p.deviceName,
-            role: p.role,
-          })),
-          trustedDevices: listTrustedDevicesSummary(room),
-        });
-        for (const p of room.parents.values()) {
-          safeSend(p.ws, { type: 'camera-online', cameraPeerId: peerId, deviceName });
-        }
-      } else {
         room.parents.set(peerId, {
           id: peerId,
-          deviceId,
-          deviceName,
-          role: verifiedRole,
+          deviceId: castDeviceId,
+          deviceName: 'TV (Google Cast)',
+          deviceType: 'CAST_RECEIVER',
+          role: 'CAST_RECEIVER',
           ws,
           joinedAt: Date.now(),
+          connectedAt: Date.now(),
         });
         safeSend(ws, {
           type: 'joined',
-          roomCode,
+          status: 'approved',
+          roomId: room.roomId,
+          roomName: room.roomName,
           peerId,
-          deviceId,
-          role: verifiedRole,
+          deviceId: castDeviceId,
+          role: 'CAST_RECEIVER',
           cameraOnline: Boolean(room.camera),
           cameraPeerId: room.camera?.id ?? null,
           cameraName: room.camera?.deviceName ?? null,
-          trustedDevices: verifiedRole === 'PARENT_MOBILE' ? listTrustedDevicesSummary(room) : [],
         });
         if (room.camera) {
           safeSend(room.camera.ws, {
             type: 'parent-joined',
             parentPeerId: peerId,
-            parentRole: verifiedRole,
-            deviceName,
+            parentRole: 'CAST_RECEIVER',
+            deviceId: castDeviceId,
+            deviceName: 'TV (Google Cast)',
+            deviceType: 'CAST_RECEIVER',
           });
         }
+        notifyOwnerRoomDevices(room);
+        return;
       }
-      broadcastTrustedDevices(room);
+
+      const rawRoomName = sanitizeRoomDisplayName(msg.roomName || msg.roomCode || '');
+      const rawRoomId = String(msg.roomId || '').trim();
+      const requestedRole = normalizeRole(msg.role, capabilities);
+      const deviceType = normalizeDeviceType(msg.deviceType, requestedRole, capabilities);
+
+      if (!requestedRole || !VALID_ROLES.has(requestedRole) || requestedRole === 'CAST_RECEIVER') {
+        safeSend(ws, { type: 'error', code: 'INVALID_ROLE', message: 'Nepoznata uloga uređaja.' });
+        return;
+      }
+      if (deviceId.length < 6 || deviceSecret.length < 8) {
+        safeSend(ws, { type: 'error', code: 'INVALID_DEVICE', message: 'Nedostaje identifikator ili potpis uređaja.' });
+        return;
+      }
+
+      const secretHash = hashSecret(deviceSecret);
+
+      if (requestedRole === 'CAMERA') {
+        const roomKey = normalizeRoomKey(rawRoomName);
+        if (roomKey.length < 3) {
+          safeSend(ws, { type: 'error', code: 'INVALID_ROOM', message: 'Naziv sobe mora imati najmanje 3 znaka.' });
+          return;
+        }
+
+        let room = findRoom({ roomId: rawRoomId, roomName: rawRoomName });
+        if (room) {
+          if (room.ownerDeviceId !== deviceId || !timingSafeStrEqual(room.ownerSecretHash, secretHash)) {
+            safeSend(ws, {
+              type: 'error',
+              code: 'ROOM_NAME_TAKEN',
+              message: 'Soba sa tim imenom već pripada drugom uređaju. Izaberite drugo ime.',
+            });
+            return;
+          }
+          // If owner renamed locally while offline and new name isn't taken by another room:
+          if (room.roomKey !== roomKey) {
+            const conflictingId = roomKeyToId.get(roomKey);
+            if (!conflictingId || conflictingId === room.roomId) {
+              roomKeyToId.delete(room.roomKey);
+              room.roomName = rawRoomName;
+              room.roomKey = roomKey;
+              roomKeyToId.set(room.roomKey, room.roomId);
+              saveRoomsState();
+            }
+          }
+          room.ownerDeviceName = deviceName;
+        } else {
+          const newRoomId = rawRoomId || crypto.randomUUID();
+          room = {
+            roomId: newRoomId,
+            roomName: rawRoomName,
+            roomKey,
+            ownerDeviceId: deviceId,
+            ownerSecretHash: secretHash,
+            ownerDeviceName: deviceName,
+            camera: null,
+            parents: new Map(),
+            pendingRequests: new Map(),
+            approvedDevices: new Map(),
+            blockedDevices: new Map(),
+            createdAt: Date.now(),
+            lastActivity: Date.now(),
+          };
+          roomsById.set(room.roomId, room);
+          roomKeyToId.set(room.roomKey, room.roomId);
+          saveRoomsState();
+        }
+
+        if (room.camera && room.camera.id !== peerId) {
+          safeSend(room.camera.ws, {
+            type: 'session-replaced',
+            message: 'Druga sesija kamere je preuzela ovu sobu.',
+          });
+        }
+
+        boundRoomId = room.roomId;
+        boundPeerId = peerId;
+        boundDeviceId = deviceId;
+        boundRole = 'CAMERA';
+        boundApproved = true;
+        room.lastActivity = Date.now();
+        room.camera = {
+          id: peerId,
+          deviceId,
+          deviceName,
+          deviceType,
+          role: 'CAMERA',
+          ws,
+          joinedAt: Date.now(),
+        };
+
+        const ownerPayload = buildOwnerRoomDevicesPayload(room);
+        safeSend(ws, {
+          type: 'joined',
+          status: 'owner',
+          roomId: room.roomId,
+          roomName: room.roomName,
+          peerId,
+          deviceId,
+          role: 'CAMERA',
+          parents: Array.from(room.parents.values()).map((p) => ({
+            peerId: p.id,
+            deviceId: p.deviceId,
+            deviceName: p.deviceName,
+            deviceType: p.deviceType,
+            role: p.role,
+          })),
+          connectedViewers: ownerPayload.connectedViewers,
+          pendingRequests: ownerPayload.pendingRequests,
+          blockedDevices: ownerPayload.blockedDevices,
+        });
+
+        for (const p of room.parents.values()) {
+          safeSend(p.ws, { type: 'camera-online', cameraPeerId: peerId, deviceName });
+        }
+        return;
+      }
+
+      // Viewer join: PARENT_MOBILE or PARENT_TV
+      const room = findRoom({ roomId: rawRoomId, roomName: rawRoomName });
+      if (!room) {
+        safeSend(ws, {
+          type: 'error',
+          code: 'ROOM_NOT_FOUND',
+          message: 'Soba nije pronađena. Proverite naziv sobe ili pokrenite kameru u bebinoj sobi.',
+        });
+        return;
+      }
+
+      if (room.blockedDevices.has(deviceId)) {
+        safeSend(ws, {
+          type: 'device-blocked',
+          code: 'DEVICE_BLOCKED',
+          message: 'Ovaj uređaj je blokiran od strane vlasnika sobe.',
+        });
+        try {
+          ws.close(4004, 'Device blocked');
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      // Prevent owner from accidentally joining their own room as a viewer with same deviceId
+      if (room.ownerDeviceId === deviceId) {
+        safeSend(ws, {
+          type: 'error',
+          code: 'OWNER_DEVICE_CONFLICT',
+          message: 'Ovaj uređaj je registrovan kao kamera vlasnik ove sobe.',
+        });
+        return;
+      }
+
+      boundRoomId = room.roomId;
+      boundPeerId = peerId;
+      boundDeviceId = deviceId;
+      boundRole = requestedRole;
+      room.lastActivity = Date.now();
+
+      const approved = room.approvedDevices.get(deviceId);
+      if (approved) {
+        if (approved.secretHash && !timingSafeStrEqual(approved.secretHash, secretHash)) {
+          safeSend(ws, { type: 'error', code: 'DEVICE_IMPERSONATION', message: 'Neispravan potpis uređaja.' });
+          return;
+        }
+        if (approved.role === 'PARENT_TV' && requestedRole !== 'PARENT_TV') {
+          safeSend(ws, {
+            type: 'error',
+            code: 'ROLE_ESCALATION_FORBIDDEN',
+            message: 'TV uređaj može raditi isključivo u režimu roditeljskog pregleda.',
+          });
+          return;
+        }
+        if (approved.role !== requestedRole) {
+          safeSend(ws, {
+            type: 'error',
+            code: 'ROLE_MISMATCH',
+            message: 'Uloga ovog uređaja je zaključana.',
+          });
+          return;
+        }
+
+        approved.lastSeen = Date.now();
+        if (deviceName) approved.deviceName = deviceName;
+        approved.deviceType = deviceType;
+        boundApproved = true;
+
+        // Replace stale connection for same deviceId if reconnecting
+        for (const [pid, existingPeer] of room.parents.entries()) {
+          if (existingPeer.deviceId === deviceId && pid !== peerId) {
+            try {
+              existingPeer.ws.close(1000, 'Reconnected');
+            } catch {
+              // ignore
+            }
+            room.parents.delete(pid);
+          }
+        }
+
+        room.parents.set(peerId, {
+          id: peerId,
+          deviceId,
+          deviceName,
+          deviceType,
+          role: approved.role,
+          ws,
+          joinedAt: Date.now(),
+          connectedAt: Date.now(),
+        });
+        saveRoomsState();
+
+        // IMPORTANT: Do NOT send viewer list to parent/TV viewers
+        safeSend(ws, {
+          type: 'joined',
+          status: 'approved',
+          roomId: room.roomId,
+          roomName: room.roomName,
+          peerId,
+          deviceId,
+          role: approved.role,
+          cameraOnline: Boolean(room.camera),
+          cameraPeerId: room.camera?.id ?? null,
+          cameraName: room.camera?.deviceName ?? null,
+        });
+
+        if (room.camera) {
+          safeSend(room.camera.ws, {
+            type: 'parent-joined',
+            parentPeerId: peerId,
+            parentRole: approved.role,
+            deviceId,
+            deviceName,
+            deviceType,
+          });
+        }
+        notifyOwnerRoomDevices(room);
+        return;
+      }
+
+      // New viewer: require explicit owner approval
+      boundApproved = false;
+      const existingPending = room.pendingRequests.get(deviceId);
+      if (existingPending && existingPending.ws !== ws) {
+        try {
+          existingPending.ws.close(1000, 'Superseded by newer request');
+        } catch {
+          // ignore
+        }
+      }
+
+      const pendingEntry = {
+        deviceId,
+        secretHash,
+        role: requestedRole,
+        deviceName,
+        deviceType,
+        peerId,
+        ws,
+        requestedAt: Date.now(),
+        onApproved: () => {
+          boundApproved = true;
+        },
+      };
+      room.pendingRequests.set(deviceId, pendingEntry);
+
+      safeSend(ws, {
+        type: 'access-pending',
+        status: 'pending',
+        roomId: room.roomId,
+        roomName: room.roomName,
+        peerId,
+        deviceId,
+        role: requestedRole,
+        message: 'Zahtev za pristup je poslat kameri. Čeka se odobrenje vlasnika sobe.',
+      });
+
+      if (room.camera) {
+        safeSend(room.camera.ws, {
+          type: 'access-request',
+          request: {
+            deviceId,
+            deviceName,
+            deviceType,
+            role: requestedRole,
+            requestedAt: pendingEntry.requestedAt,
+          },
+        });
+        notifyOwnerRoomDevices(room);
+      }
       return;
     }
 
-    if (!boundRoom || !boundPeerId || !boundRole) {
+    if (!boundRoomId || !boundPeerId || !boundRole) {
       safeSend(ws, { type: 'error', code: 'NOT_JOINED', message: 'Niste povezani sa sobom.' });
       return;
     }
-    const room = rooms.get(boundRoom);
+
+    const room = roomsById.get(boundRoomId);
     if (!room) return;
-    if (boundDeviceId && room.revokedDeviceIds.has(boundDeviceId)) {
-      safeSend(ws, { type: 'device-revoked', message: 'Pristup ovom uređaju je uklonjen.' });
-      ws.close(4003, 'Revoked');
+
+    if (boundDeviceId && room.blockedDevices.has(boundDeviceId)) {
+      safeSend(ws, { type: 'device-blocked', code: 'DEVICE_BLOCKED', message: 'Ovaj uređaj je blokiran.' });
+      try {
+        ws.close(4004, 'Blocked');
+      } catch {
+        // ignore
+      }
       return;
     }
+
+    // Strict guard: unapproved / pending viewers CANNOT perform any signaling, streaming, or control actions
+    if (boundRole !== 'CAMERA' && !boundApproved) {
+      safeSend(ws, {
+        type: 'error',
+        code: 'APPROVAL_REQUIRED',
+        message: 'Pristup još nije odobren od strane vlasnika sobe.',
+      });
+      return;
+    }
+
     room.lastActivity = Date.now();
 
-    // WebRTC signaling forwarding with strict role validation
+    // WebRTC signaling forwarding
     if (msg.type === 'offer' || msg.type === 'answer' || msg.type === 'ice-candidate') {
       if (msg.type === 'offer' && boundRole !== 'CAMERA') {
         safeSend(ws, { type: 'error', code: 'FORBIDDEN_ROLE', message: 'Samo kamera može inicirati video tok.' });
@@ -864,7 +1484,7 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    // Request stream offer: allowed for PARENT_MOBILE, PARENT_TV, CAST_RECEIVER
+    // Request stream offer: allowed for approved PARENT_MOBILE, PARENT_TV, CAST_RECEIVER
     if (msg.type === 'request-offer') {
       if (boundRole === 'CAMERA') {
         safeSend(ws, { type: 'error', code: 'FORBIDDEN_ROLE', message: 'Kamera ne može tražiti sopstveni prenos.' });
@@ -880,7 +1500,7 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    // Privileged camera commands: STRICTLY PARENT_MOBILE only! PARENT_TV & CAST_RECEIVER rejected.
+    // Remote camera media controls (Night mode, Quality, Switch camera): STRICTLY PARENT_MOBILE only!
     if (msg.type === 'control') {
       if (boundRole !== 'PARENT_MOBILE') {
         safeSend(ws, {
@@ -897,60 +1517,159 @@ wss.on('connection', (ws) => {
           enabled: msg.enabled,
           value: msg.value,
           muted: msg.muted,
+          payload: msg.payload,
           fromPeerId: boundPeerId,
         });
       }
       return;
     }
 
-    // List or revoke trusted devices: STRICTLY CAMERA or PARENT_MOBILE (never PARENT_TV / CAST_RECEIVER)
-    if (msg.type === 'list-trusted-devices') {
-      if (boundRole !== 'PARENT_MOBILE' && boundRole !== 'CAMERA') {
-        safeSend(ws, { type: 'error', code: 'FORBIDDEN_ROLE', message: 'Nedovoljne dozvole.' });
-        return;
-      }
-      safeSend(ws, { type: 'trusted-devices', devices: listTrustedDevicesSummary(room) });
-      return;
-    }
+    // =========================================================================
+    // ROOM-OWNER ONLY OPERATIONS (Strict backend enforcement: CAMERA owner only!)
+    // PARENT_MOBILE, PARENT_TV, CAST_RECEIVER are strictly forbidden.
+    // =========================================================================
+    const isCameraOwner = boundRole === 'CAMERA' && boundDeviceId === room.ownerDeviceId;
 
-    if (msg.type === 'revoke-device') {
-      if (boundRole !== 'PARENT_MOBILE' && boundRole !== 'CAMERA') {
-        safeSend(ws, { type: 'error', code: 'FORBIDDEN_ROLE', message: 'TV uređaj ne može uklanjati druge uređaje.' });
+    if (
+      msg.type === 'list-room-devices' ||
+      msg.type === 'list-trusted-devices' ||
+      msg.type === 'approve-viewer' ||
+      msg.type === 'reject-viewer' ||
+      msg.type === 'revoke-device' ||
+      msg.type === 'block-device' ||
+      msg.type === 'unblock-device' ||
+      msg.type === 'rename-room'
+    ) {
+      if (!isCameraOwner) {
+        safeSend(ws, {
+          type: 'error',
+          code: 'FORBIDDEN_ROLE',
+          message: 'Samo vlasnik kamere može upravljati sobom i uređajima.',
+        });
         return;
       }
-      const targetDeviceId = String(msg.targetDeviceId || '').trim();
-      if (targetDeviceId) {
-        revokeDeviceInRoom(room, targetDeviceId);
+
+      if (msg.type === 'list-room-devices' || msg.type === 'list-trusted-devices') {
+        safeSend(ws, buildOwnerRoomDevicesPayload(room));
+        return;
       }
-      return;
+
+      if (msg.type === 'approve-viewer') {
+        const targetDeviceId = String(msg.targetDeviceId || '').trim();
+        if (targetDeviceId) promotePendingViewerToApproved(room, targetDeviceId);
+        return;
+      }
+
+      if (msg.type === 'reject-viewer') {
+        const targetDeviceId = String(msg.targetDeviceId || '').trim();
+        if (targetDeviceId) rejectPendingViewer(room, targetDeviceId);
+        return;
+      }
+
+      if (msg.type === 'revoke-device') {
+        const targetDeviceId = String(msg.targetDeviceId || '').trim();
+        if (targetDeviceId) revokeDeviceInRoom(room, targetDeviceId);
+        return;
+      }
+
+      if (msg.type === 'block-device') {
+        const targetDeviceId = String(msg.targetDeviceId || '').trim();
+        if (targetDeviceId) blockDeviceInRoom(room, targetDeviceId);
+        return;
+      }
+
+      if (msg.type === 'unblock-device') {
+        const targetDeviceId = String(msg.targetDeviceId || '').trim();
+        if (targetDeviceId) unblockDeviceInRoom(room, targetDeviceId);
+        return;
+      }
+
+      if (msg.type === 'rename-room') {
+        const newName = sanitizeRoomDisplayName(msg.newRoomName || '');
+        const newKey = normalizeRoomKey(newName);
+        if (newKey.length < 3) {
+          safeSend(ws, {
+            type: 'error',
+            code: 'INVALID_ROOM',
+            message: 'Naziv sobe mora imati najmanje 3 znaka.',
+          });
+          return;
+        }
+        const conflictId = roomKeyToId.get(newKey);
+        if (conflictId && conflictId !== room.roomId) {
+          safeSend(ws, {
+            type: 'error',
+            code: 'ROOM_NAME_TAKEN',
+            message: 'Soba sa tim imenom već postoji. Izaberite drugo ime.',
+          });
+          return;
+        }
+        roomKeyToId.delete(room.roomKey);
+        room.roomName = newName;
+        room.roomKey = newKey;
+        roomKeyToId.set(room.roomKey, room.roomId);
+        saveRoomsState();
+
+        const renameEvt = { type: 'room-renamed', roomId: room.roomId, roomName: room.roomName };
+        safeSend(ws, renameEvt);
+        for (const p of room.parents.values()) safeSend(p.ws, renameEvt);
+        for (const reqPeer of room.pendingRequests.values()) safeSend(reqPeer.ws, renameEvt);
+        notifyOwnerRoomDevices(room);
+        return;
+      }
     }
 
     if (msg.type === 'unpair') {
-      if (boundRole === 'CAMERA') {
+      if (isCameraOwner) {
         for (const p of room.parents.values()) {
-          safeSend(p.ws, { type: 'room-closed', reason: 'Kamera je uklonila uparene uređaje.' });
+          safeSend(p.ws, { type: 'room-closed', reason: 'Kamera je zatvorila sobu.' });
+          try {
+            p.ws.close(1000, 'Room closed');
+          } catch {
+            // ignore
+          }
         }
-        rooms.delete(boundRoom);
+        for (const reqPeer of room.pendingRequests.values()) {
+          safeSend(reqPeer.ws, { type: 'room-closed', reason: 'Kamera je zatvorila sobu.' });
+          try {
+            reqPeer.ws.close(1000, 'Room closed');
+          } catch {
+            // ignore
+          }
+        }
+        roomsById.delete(room.roomId);
+        roomKeyToId.delete(room.roomKey);
+        saveRoomsState();
       } else if (boundRole === 'PARENT_MOBILE' || boundRole === 'PARENT_TV') {
         room.parents.delete(boundPeerId);
-        if (room.camera) safeSend(room.camera.ws, { type: 'parent-left', parentPeerId: boundPeerId });
-        broadcastTrustedDevices(room);
+        if (room.camera) safeSend(room.camera.ws, { type: 'parent-left', parentPeerId: boundPeerId, deviceId: boundDeviceId });
+        notifyOwnerRoomDevices(room);
       }
     }
   });
 
   ws.on('close', () => {
-    if (!boundRoom) return;
-    const room = rooms.get(boundRoom);
+    if (!boundRoomId) return;
+    const room = roomsById.get(boundRoomId);
     if (!room) return;
     if (boundRole === 'CAMERA' && room.camera?.id === boundPeerId) {
       room.camera = null;
       for (const p of room.parents.values()) safeSend(p.ws, { type: 'camera-offline', cameraPeerId: boundPeerId });
+      notifyOwnerRoomDevices(room);
     } else {
-      room.parents.delete(boundPeerId);
-      if (room.camera) safeSend(room.camera.ws, { type: 'parent-left', parentPeerId: boundPeerId });
+      const wasOnlineParent = boundPeerId ? room.parents.delete(boundPeerId) : false;
+      const pending = boundDeviceId ? room.pendingRequests.get(boundDeviceId) : null;
+      let removedPending = false;
+      if (pending && pending.ws === ws && boundDeviceId) {
+        removedPending = room.pendingRequests.delete(boundDeviceId);
+      }
+      if (wasOnlineParent && boundApproved && room.camera) {
+        safeSend(room.camera.ws, { type: 'parent-left', parentPeerId: boundPeerId, deviceId: boundDeviceId });
+      }
+      if (wasOnlineParent || removedPending) {
+        notifyOwnerRoomDevices(room);
+      }
     }
-    broadcastTrustedDevices(room);
   });
 
   const interval = setInterval(() => {
@@ -968,6 +1687,7 @@ wss.on('connection', (ws) => {
 
 function shutdown() {
   clearInterval(cleanupTimer);
+  saveRoomsState();
   wss.close(() => {
     server.close(() => process.exit(0));
   });
