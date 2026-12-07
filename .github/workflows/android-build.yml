@@ -40,10 +40,18 @@ jobs:
 
       - name: Decode optional Android release keystore
         id: keystore
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > "${{ runner.temp }}/makibaby-release.jks"
-          echo "path=${{ runner.temp }}/makibaby-release.jks" >> "$GITHUB_OUTPUT"
+          set +x
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            keystore_file="${RUNNER_TEMP:-/tmp}/makibaby-release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$keystore_file"
+            chmod 600 "$keystore_file"
+            echo "path=$keystore_file" >> "$GITHUB_OUTPUT"
+          else
+            echo "path=" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Run Android Lint and build Mobile & TV APKs
         env:
@@ -59,14 +67,15 @@ jobs:
           gradle --project-dir android-app --no-daemon \
             lintMobileDebug \
             assembleMobileDebug \
-            assembleMobileRelease \
             assembleTvDebug \
+            assembleMobileRelease \
             assembleTvRelease
 
       - name: Upload Mobile APKs
         uses: actions/upload-artifact@v4
         with:
           name: makibaby-sleep-mobile-apks
+          if-no-files-found: warn
           path: |
             android-app/app/build/outputs/apk/mobile/debug/*.apk
             android-app/app/build/outputs/apk/mobile/release/*.apk
@@ -75,6 +84,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: makibaby-sleep-tv-apks
+          if-no-files-found: warn
           path: |
             android-app/app/build/outputs/apk/tv/debug/*.apk
             android-app/app/build/outputs/apk/tv/release/*.apk
