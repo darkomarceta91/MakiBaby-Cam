@@ -10,6 +10,8 @@ class MakiBabyApp : Application() {
     companion object {
         const val CHANNEL_CAMERA_SERVICE = "makibaby_camera_service"
         const val CHANNEL_PARENT_SERVICE = "makibaby_parent_service"
+        const val CHANNEL_STANDBY_SERVICE = "makibaby_standby_service"
+        const val CHANNEL_RECOVERY = "makibaby_recovery"
         const val CHANNEL_ALERTS = "makibaby_alerts"
         const val CHANNEL_ALERTS_SOUND_ONLY = "makibaby_alerts_sound_only"
         const val CHANNEL_ALERTS_VIBRATE_ONLY = "makibaby_alerts_vibrate_only"
@@ -41,6 +43,23 @@ class MakiBabyApp : Application() {
             ).apply {
                 description = getString(R.string.notif_channel_parent_desc)
                 setShowBadge(false)
+            }
+
+            val standbyChannel = NotificationChannel(
+                CHANNEL_STANDBY_SERVICE,
+                getString(R.string.notif_channel_standby_name),
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                description = getString(R.string.notif_channel_standby_desc)
+                setShowBadge(false)
+            }
+
+            val recoveryChannel = NotificationChannel(
+                CHANNEL_RECOVERY,
+                getString(R.string.notif_channel_recovery_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = getString(R.string.notif_channel_recovery_desc)
             }
 
             val alertsSoundVibrate = NotificationChannel(
@@ -83,6 +102,8 @@ class MakiBabyApp : Application() {
 
             manager.createNotificationChannel(cameraChannel)
             manager.createNotificationChannel(parentChannel)
+            manager.createNotificationChannel(standbyChannel)
+            manager.createNotificationChannel(recoveryChannel)
             manager.createNotificationChannel(alertsSoundVibrate)
             manager.createNotificationChannel(alertsSoundOnly)
             manager.createNotificationChannel(alertsVibrateOnly)

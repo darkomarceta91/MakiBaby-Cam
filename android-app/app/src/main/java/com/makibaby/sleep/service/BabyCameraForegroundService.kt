@@ -28,14 +28,18 @@ import com.makibaby.sleep.data.local.SleepEventEntity
 import com.makibaby.sleep.data.local.SleepSessionEntity
 import com.makibaby.sleep.data.remote.BackendConfigClient
 import com.makibaby.sleep.data.remote.EphemeralIceBundle
+import com.makibaby.sleep.BuildConfig
 import com.makibaby.sleep.detection.AudioSoundDetector
 import com.makibaby.sleep.detection.MotionDetector
+import com.makibaby.sleep.detection.NightVisionProcessor
 import com.makibaby.sleep.notification.NotificationHelper
 import com.makibaby.sleep.signaling.SignalingClient
 import com.makibaby.sleep.util.DeviceRole
 import com.makibaby.sleep.util.EnvironmentSensors
+import com.makibaby.sleep.webrtc.VideoFrameProcessor
 import com.makibaby.sleep.webrtc.VideoQualityPreset
 import com.makibaby.sleep.webrtc.WebRtcManager
+import org.webrtc.VideoFrame
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -79,6 +83,9 @@ class BabyCameraForegroundService : LifecycleService() {
     private var lowBatteryAlertSent = false
     private var previousVideoPresetBeforeSaver: VideoQualityPreset? = null
     private var startedOnce = false
+
+    @Volatile
+    var nightVisionEnabled: Boolean = false
 
     private val _roomName = MutableStateFlow("")
     val roomName = _roomName.asStateFlow()
@@ -158,7 +165,23 @@ class BabyCameraForegroundService : LifecycleService() {
                 )
             }
         )
-        webRtcManager.motionDetector = motionDetector
+        webRtcManager.frameProcessor = object : VideoFrameProcessor {
+            override val shouldProcessI420: Boolean
+                get() = nightVisionEnabled || motionDetector.enabled
+
+            override fun processFrame(
+                i420: VideoFrame.I420Buffer,
+                rotation: Int,
+                timestampNs: Long
+            ): VideoFrame? {
+                motionDetector.analyzeI420(i420)
+                return if (nightVisionEnabled) {
+                    NightVisionProcessor.enhanceI420Frame(i420, rotation, timestampNs)
+                } else {
+                    null
+                }
+            }
+        }
         webRtcManager.iceServersProvider = { ensureFreshIceServers(forceRefresh = false) }
 
         lifecycleScope.launch {
@@ -215,6 +238,7 @@ class BabyCameraForegroundService : LifecycleService() {
             enableAudio = true,
             quality = baseQuality
         )
+        runCatching { DeviceStandbyService.pauseCaptureForBabyCamera(this) }
 
         soundDetector.sensitivity = settings.soundSensitivity
         soundDetector.cooldownSeconds = settings.alertCooldownSeconds
@@ -264,6 +288,19 @@ class BabyCameraForegroundService : LifecycleService() {
                 isTv = false,
                 deviceName = Build.MODEL,
                 deviceType = "CAMERA_DEVICE"
+            )
+            BackendConfigClient.updateCentralStatus(
+                baseUrl = baseUrl,
+                deviceId = deviceId,
+                deviceSecret = deviceSecret,
+                appVersion = BuildConfig.VERSION_NAME,
+                currentRole = DeviceRole.CAMERA.wireValue,
+                micAvailable = true,
+                cameraAvailable = true,
+                standbyState = "ACTIVE_MONITORING",
+                micActive = true,
+                cameraActive = true,
+                recoveryNeeded = false
             )
         }
 
@@ -555,7 +592,29 @@ class BabyCameraForegroundService : LifecycleService() {
             }
             "SWITCH_CAMERA" -> webRtcManager.switchCamera()
             "MIC_MUTE" -> webRtcManager.setLocalAudioEnabled(!msg.optBoolean("muted", false))
-            "NIGHT_MODE" -> webRtcManager.nightVisionEnabled = msg.optBoolean("enabled", false)
+            "NIGHT_MODE" -> nightVisionEnabled = msg.optBoolean("enabled", false)
+            "REMOTE_MONITOR" -> {
+                val cmd = msg.optString("value", "").trim().lowercase()
+                val curAudio = webRtcManager.isLocalAudioActive.value
+                val curVideo = webRtcManager.isLocalVideoActive.value
+                when (cmd) {
+                    "start-mic" -> lifecycleScope.launch {
+                        webRtcManager.setDynamicCameraMedia(enableAudio = true, enableVideo = curVideo, quality = _activeVideoQuality.value)
+                    }
+                    "stop-mic" -> lifecycleScope.launch {
+                        webRtcManager.setDynamicCameraMedia(enableAudio = false, enableVideo = curVideo, quality = _activeVideoQuality.value)
+                    }
+                    "start-camera" -> lifecycleScope.launch {
+                        webRtcManager.setDynamicCameraMedia(enableAudio = curAudio, enableVideo = true, quality = _activeVideoQuality.value)
+                    }
+                    "stop-camera" -> lifecycleScope.launch {
+                        webRtcManager.setDynamicCameraMedia(enableAudio = curAudio, enableVideo = false, quality = _activeVideoQuality.value)
+                    }
+                    "stop-monitoring" -> lifecycleScope.launch {
+                        webRtcManager.setDynamicCameraMedia(enableAudio = false, enableVideo = false, quality = _activeVideoQuality.value)
+                    }
+                }
+            }
             "POWER_PRESET" -> {
                 val preset = runCatching {
                     CameraPowerPreset.valueOf(msg.optString("value", "NORMAL"))
@@ -690,7 +749,7 @@ class BabyCameraForegroundService : LifecycleService() {
                     put("networkType", network.name)
                     put("soundLevel", _soundLevel.value.toDouble())
                     put("motionLevel", _motionLevel.value)
-                    put("nightMode", webRtcManager.nightVisionEnabled)
+                    put("nightMode", nightVisionEnabled)
                     put("approvedViewersCount", _connectedViewers.value.size)
                     put("onlineViewersCount", _connectedViewers.value.count { it.online })
                     put("lullabyPlaying", lullaby.isPlaying && !lullaby.isPaused)
@@ -698,6 +757,8 @@ class BabyCameraForegroundService : LifecycleService() {
                     put("lullabyVolume", (lullaby.volume * 100).toInt())
                     put("lullabyTrackId", lullaby.trackId)
                     put("lullabyTimerRemainingSec", lullaby.remainingSeconds)
+                    put("micActive", webRtcManager.isLocalAudioActive.value)
+                    put("cameraActive", webRtcManager.isLocalVideoActive.value)
                 })
                 delay(4000)
             }
@@ -802,6 +863,7 @@ class BabyCameraForegroundService : LifecycleService() {
         webRtcManager.release()
         if (wifiLock?.isHeld == true) runCatching { wifiLock?.release() }
         if (wakeLock?.isHeld == true) runCatching { wakeLock?.release() }
+        runCatching { DeviceStandbyService.resumeAfterBabyCamera(this) }
         super.onDestroy()
     }
 }

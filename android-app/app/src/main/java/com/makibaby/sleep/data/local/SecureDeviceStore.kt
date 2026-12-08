@@ -15,126 +15,6 @@ import java.util.UUID
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
-data class CameraRoomIdentity(
-    val roomId: String,
-    val roomName: String
-)
-
-data class PairedDevice(
-    val roomId: String,
-    val roomName: String,
-    val deviceName: String,
-    val role: String,
-    val pairedAtMillis: Long
-)
-
-data class RoomViewerDevice(
-    val deviceId: String,
-    val deviceName: String,
-    val deviceType: String,
-    val role: String,
-    val online: Boolean,
-    val watching: Boolean,
-    val connectedAtMillis: Long?,
-    val lastSeenMillis: Long
-)
-
-data class PendingAccessRequest(
-    val deviceId: String,
-    val deviceName: String,
-    val deviceType: String,
-    val role: String,
-    val requestedAtMillis: Long
-)
-
-data class BlockedRoomDevice(
-    val deviceId: String,
-    val deviceName: String,
-    val deviceType: String,
-    val role: String,
-    val blockedAtMillis: Long
-)
-
-enum class CameraPowerPreset(val labelSr: String, val descSr: String) {
-    NORMAL("Normalan rad", "Puni kvalitet slike i standardno osvežavanje"),
-    BATTERY_SAVER("Štednja baterije", "Niža rezolucija i FPS, prigušen ekran, aktivan zvuk"),
-    WEAK_INTERNET("Slaba internet veza", "Smanjen protok videa, prioritet na stabilnom zvuku")
-}
-
-data class MonitorSettings(
-    val signalingUrl: String = "",
-    val stunUrl: String = "stun:stun.l.google.com:19302",
-    val turnUrl: String = "",
-    val turnUsername: String = "",
-    val turnPassword: String = "",
-    val soundSensitivity: Int = 55,
-    val motionSensitivity: Int = 50,
-    val alertCooldownSeconds: Int = 20,
-    val soundAlertsEnabled: Boolean = true,
-    val motionAlertsEnabled: Boolean = true,
-    val localCryDetectionEnabled: Boolean = true,
-    val autoDimCameraScreen: Boolean = true,
-    val defaultQuality: String = "AUTO",
-    val cameraPreset: String = CameraPowerPreset.NORMAL.name,
-    val lowBatteryThreshold: Int = 20,
-    val alertCameraDisconnected: Boolean = true,
-    val alertConnectionRestored: Boolean = true,
-    val alertLowBattery: Boolean = true,
-    val alertViewerLeft: Boolean = true,
-    val alertAccessRequests: Boolean = true,
-    val alertViewerConnected: Boolean = true,
-    val alertAudioInterrupted: Boolean = true,
-    val alertSoundEnabled: Boolean = true,
-    val alertVibrationEnabled: Boolean = true,
-    val repeatUnacknowledgedAlerts: Boolean = true,
-    val repeatAlertIntervalSeconds: Int = 45,
-    val onboardingCompleted: Boolean = false
-) {
-    fun effectiveSignalingUrl(): String {
-        val override = signalingUrl.trim()
-        if (override.isNotBlank()) return normalizeToSignalingWsUrl(override)
-        val def = BuildConfig.DEFAULT_BACKEND_URL.trim()
-        if (def.isBlank()) return ""
-        return normalizeToSignalingWsUrl(def)
-    }
-
-    private fun normalizeToSignalingWsUrl(raw: String): String {
-        val clean = raw.trim().trimEnd('/')
-        if (clean.isBlank()) return ""
-        val withWsScheme = when {
-            clean.startsWith("wss://", ignoreCase = true) -> "wss://${clean.substring(6)}"
-            clean.startsWith("ws://", ignoreCase = true) -> "ws://${clean.substring(5)}"
-            clean.startsWith("https://", ignoreCase = true) -> "wss://${clean.substring(8)}"
-            clean.startsWith("http://", ignoreCase = true) -> "ws://${clean.substring(7)}"
-            else -> "wss://$clean"
-        }
-        return if (withWsScheme.endsWith("/ws")) withWsScheme else "$withWsScheme/ws"
-    }
-
-    fun resolveBackendBaseUrl(): String {
-        val raw = effectiveSignalingUrl()
-        if (raw.isBlank()) return ""
-        return raw
-            .replaceFirst("^wss://".toRegex(), "https://")
-            .replaceFirst("^ws://".toRegex(), "http://")
-            .replaceFirst("/ws$".toRegex(), "")
-            .trimEnd('/')
-    }
-
-    fun hasValidSignalingUrl(): Boolean = effectiveSignalingUrl().isNotBlank()
-
-    fun hasTurnCredentials(): Boolean {
-        return turnUrl.trim().isNotBlank() &&
-            turnUsername.trim().isNotBlank() &&
-            turnPassword.trim().isNotBlank()
-    }
-
-    fun resolveCameraPreset(): CameraPowerPreset {
-        return runCatching { CameraPowerPreset.valueOf(cameraPreset) }
-            .getOrDefault(CameraPowerPreset.NORMAL)
-    }
-}
-
 class SecureDeviceStore(private val context: Context) {
 
     private val masterKey = MasterKey.Builder(context)
@@ -240,6 +120,44 @@ class SecureDeviceStore(private val context: Context) {
     fun clearRegisteredRole() {
         if (DeviceRoleDetector.isTvDevice(context)) return
         prefs.edit().remove("registered_device_role").apply()
+    }
+
+    fun getCentralConsentChoice(): CentralConsentChoice {
+        return CentralConsentChoice.fromWire(prefs.getString("central_consent_status", "pending"))
+    }
+
+    fun hasCompletedCentralConsentPrompt(): Boolean {
+        return prefs.getBoolean("central_consent_prompt_completed", false) ||
+            getCentralConsentChoice() != CentralConsentChoice.PENDING
+    }
+
+    fun saveCentralConsentChoice(
+        choice: CentralConsentChoice,
+        registeredAtMillis: Long? = null
+    ) {
+        val editor = prefs.edit()
+            .putString("central_consent_status", choice.wireValue)
+            .putBoolean("central_consent_prompt_completed", choice != CentralConsentChoice.PENDING)
+        if (registeredAtMillis != null && registeredAtMillis > 0L) {
+            editor.putLong("central_registered_at", registeredAtMillis)
+        } else if (choice == CentralConsentChoice.GRANTED && prefs.getLong("central_registered_at", 0L) == 0L) {
+            editor.putLong("central_registered_at", System.currentTimeMillis())
+        }
+        editor.apply()
+    }
+
+    fun getCentralRegisteredAt(): Long = prefs.getLong("central_registered_at", 0L)
+
+    fun isCentralRegistrationSynced(): Boolean = prefs.getBoolean("central_registration_synced", false)
+
+    fun setCentralRegistrationSynced(synced: Boolean) {
+        prefs.edit().putBoolean("central_registration_synced", synced).apply()
+    }
+
+    fun isStandbyRecoveryNeeded(): Boolean = prefs.getBoolean("standby_recovery_needed", false)
+
+    fun setStandbyRecoveryNeeded(needed: Boolean) {
+        prefs.edit().putBoolean("standby_recovery_needed", needed).apply()
     }
 
     fun getExistingCameraRoomOrNull(): CameraRoomIdentity? {
@@ -403,6 +321,7 @@ class SecureDeviceStore(private val context: Context) {
             .putBoolean("repeat_unacknowledged_alerts", settings.repeatUnacknowledgedAlerts)
             .putInt("repeat_alert_interval", settings.repeatAlertIntervalSeconds.coerceIn(20, 180))
             .putBoolean("onboarding_completed", settings.onboardingCompleted)
+            .putBoolean("standby_enabled", settings.standbyEnabled)
             .apply()
     }
 
@@ -434,7 +353,9 @@ class SecureDeviceStore(private val context: Context) {
             alertVibrationEnabled = prefs.getBoolean("alert_vibration_enabled", true),
             repeatUnacknowledgedAlerts = prefs.getBoolean("repeat_unacknowledged_alerts", true),
             repeatAlertIntervalSeconds = prefs.getInt("repeat_alert_interval", 45),
-            onboardingCompleted = prefs.getBoolean("onboarding_completed", false)
+            onboardingCompleted = prefs.getBoolean("onboarding_completed", false),
+            standbyEnabled = prefs.getBoolean("standby_enabled", true),
+            defaultBackendUrl = BuildConfig.DEFAULT_BACKEND_URL
         )
     }
 

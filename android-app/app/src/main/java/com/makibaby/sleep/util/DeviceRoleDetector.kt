@@ -7,21 +7,6 @@ import android.content.res.Configuration
 import android.os.Build
 import com.makibaby.sleep.BuildConfig
 
-enum class DeviceRole(val wireValue: String) {
-    CAMERA("CAMERA"),
-    PARENT_MOBILE("PARENT_MOBILE"),
-    PARENT_TV("PARENT_TV");
-
-    companion object {
-        fun fromWire(raw: String?): DeviceRole? = when (raw?.trim()?.uppercase()) {
-            "CAMERA" -> CAMERA
-            "PARENT", "PARENT_MOBILE" -> PARENT_MOBILE
-            "PARENT_TV", "TV" -> PARENT_TV
-            else -> null
-        }
-    }
-}
-
 object DeviceRoleDetector {
 
     /**

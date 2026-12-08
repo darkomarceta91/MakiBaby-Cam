@@ -59,9 +59,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import com.makibaby.sleep.BuildConfig
+import com.makibaby.sleep.data.local.CentralConsentChoice
 import com.makibaby.sleep.data.local.SecureDeviceStore
 import com.makibaby.sleep.data.remote.BackendConfigClient
+import com.makibaby.sleep.service.DeviceStandbyService
 import com.makibaby.sleep.ui.theme.MakiTheme
 import com.makibaby.sleep.util.DeviceRole
 import com.makibaby.sleep.util.DeviceRoleDetector
@@ -82,6 +88,9 @@ fun SettingsScreen(
     val colors = MakiTheme.colors
     var settings by remember { mutableStateOf(store.getSettings()) }
     var savedBanner by remember { mutableStateOf(false) }
+    var centralConsent by remember { mutableStateOf(store.getCentralConsentChoice()) }
+    var consentBusy by remember { mutableStateOf(false) }
+    var consentMessage by remember { mutableStateOf<String?>(null) }
 
     val pm = remember { context.getSystemService(android.content.Context.POWER_SERVICE) as PowerManager }
     val batteryOptimized = remember { !pm.isIgnoringBatteryOptimizations(context.packageName) }
@@ -356,6 +365,126 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
+                    }
+                }
+
+                if (!isTvDevice && rememberedRole != DeviceRole.PARENT_TV) {
+                    Card(
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+                        border = BorderStroke(1.dp, colors.cardBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Centralni administratorski pristup (MakiBaby Admin)",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary
+                            )
+                            val consentLabel = when (centralConsent) {
+                                CentralConsentChoice.GRANTED -> "Status: Odobren pristup"
+                                CentralConsentChoice.DECLINED -> "Status: Odbijeno"
+                                CentralConsentChoice.REVOKED -> "Status: Opozvano"
+                                CentralConsentChoice.PENDING -> "Status: Nije odlučeno"
+                            }
+                            Text(
+                                text = "$consentLabel · U pripravnosti su mikrofon i kamera isključeni dok ne pokrenete daljinski nadzor.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+
+                            SettingSwitchRow("Always-Ready Standby pripravnost", settings.standbyEnabled, switchColors) { enabled ->
+                                val updated = settings.copy(standbyEnabled = enabled)
+                                settings = updated
+                                store.saveSettings(updated)
+                                if (enabled && centralConsent == CentralConsentChoice.GRANTED) {
+                                    DeviceStandbyService.ensureRunningIfEligible(context)
+                                } else {
+                                    DeviceStandbyService.stopIfRunning(context)
+                                }
+                            }
+
+                            val hasConsent = centralConsent == CentralConsentChoice.GRANTED
+                            OutlinedButton(
+                                enabled = !consentBusy,
+                                onClick = {
+                                    val nextChoice = if (hasConsent) CentralConsentChoice.REVOKED else CentralConsentChoice.GRANTED
+                                    consentBusy = true
+                                    consentMessage = null
+                                    scope.launch {
+                                        val baseUrl = settings.resolveBackendBaseUrl()
+                                        val devId = store.getOrCreateDeviceId()
+                                        val devSecret = store.getOrCreateDeviceSecret()
+                                        store.saveCentralConsentChoice(nextChoice)
+                                        centralConsent = nextChoice
+
+                                        val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                        val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                                        val res = if (nextChoice == CentralConsentChoice.GRANTED && !store.isCentralRegistrationSynced()) {
+                                            BackendConfigClient.registerCentralDevice(
+                                                baseUrl = baseUrl,
+                                                deviceId = devId,
+                                                deviceSecret = devSecret,
+                                                deviceName = Build.MODEL ?: "MakiBaby telefon",
+                                                appVersion = BuildConfig.VERSION_NAME,
+                                                currentRole = rememberedRole?.wireValue ?: "UNSELECTED",
+                                                consentStatus = nextChoice,
+                                                micAvailable = micOk,
+                                                cameraAvailable = camOk
+                                            ).map { it.consentStatus }
+                                        } else {
+                                            BackendConfigClient.updateCentralConsent(
+                                                baseUrl = baseUrl,
+                                                deviceId = devId,
+                                                deviceSecret = devSecret,
+                                                consentStatus = nextChoice
+                                            )
+                                        }
+
+                                        res.onSuccess { confirmed ->
+                                            store.saveCentralConsentChoice(confirmed)
+                                            store.setCentralRegistrationSynced(true)
+                                            centralConsent = confirmed
+                                        }
+
+                                        if (nextChoice == CentralConsentChoice.GRANTED) {
+                                            DeviceStandbyService.ensureRunningIfEligible(context)
+                                            consentMessage = "Administratorski pristup je uključen."
+                                        } else {
+                                            DeviceStandbyService.revokeAndStop(context)
+                                            consentMessage = "Administratorski pristup je odmah opozvan i veza je prekinuta."
+                                        }
+                                        consentBusy = false
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (hasConsent) colors.statusError.copy(alpha = 0.7f) else colors.accent
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = if (hasConsent) colors.statusError else colors.accent
+                                )
+                            ) {
+                                Text(
+                                    if (hasConsent) "Opozovi centralni pristup odmah"
+                                    else "Odobri centralni pristup"
+                                )
+                            }
+
+                            consentMessage?.let { msg ->
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.accent
+                                )
+                            }
+                        }
                     }
                 }
 

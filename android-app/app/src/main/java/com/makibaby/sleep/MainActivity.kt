@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import com.makibaby.sleep.service.DeviceStandbyService
 import com.makibaby.sleep.ui.navigation.MakiBabyNavHost
 import com.makibaby.sleep.ui.theme.MakiBabySleepTheme
 import com.makibaby.sleep.ui.theme.MakiTheme
@@ -66,14 +67,17 @@ class MainActivity : AppCompatActivity() {
                 ) { _ -> }
 
                 LaunchedEffect(Unit) {
-                    if (!isTvDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        val granted = ContextCompat.checkSelfPermission(
-                            this@MainActivity,
-                            Manifest.permission.POST_NOTIFICATIONS
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (!granted) {
-                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    if (!isTvDevice) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                this@MainActivity,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!granted) {
+                                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
                         }
+                        DeviceStandbyService.ensureRunningIfEligible(this@MainActivity)
                     }
                 }
 

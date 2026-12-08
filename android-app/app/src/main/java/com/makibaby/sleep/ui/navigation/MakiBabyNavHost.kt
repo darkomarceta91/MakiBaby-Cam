@@ -17,12 +17,14 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.makibaby.sleep.data.local.PairedDevice
 import com.makibaby.sleep.data.local.SecureDeviceStore
+import com.makibaby.sleep.service.DeviceStandbyService
 import com.makibaby.sleep.ui.components.PermissionRequiredDialog
 import com.makibaby.sleep.ui.components.hasAllPermissions
 import com.makibaby.sleep.ui.components.isAnyPermissionPermanentlyDenied
 import com.makibaby.sleep.ui.components.openAppSettings
 import com.makibaby.sleep.ui.screens.AdminSettingsScreen
 import com.makibaby.sleep.ui.screens.CameraMonitorScreen
+import com.makibaby.sleep.ui.screens.CentralConsentScreen
 import com.makibaby.sleep.ui.screens.DiagnosticsScreen
 import com.makibaby.sleep.ui.screens.PairingScreen
 import com.makibaby.sleep.ui.screens.ParentMonitorScreen
@@ -56,6 +58,7 @@ fun MakiBabyNavHost(
     val startDestination = remember(isTvDevice) {
         when {
             isTvDevice -> "tv"
+            !store.hasCompletedCentralConsentPrompt() -> "central_consent"
             rememberedRole == DeviceRole.PARENT_MOBILE && activeParentTarget != null -> "parent"
             else -> "welcome"
         }
@@ -83,6 +86,7 @@ fun MakiBabyNavHost(
 
     fun navigateToCameraRole(popToWelcome: Boolean) {
         rememberedRole = store.saveRegisteredRole(DeviceRole.CAMERA)
+        DeviceStandbyService.syncRoleUpdate(context)
         if (popToWelcome) {
             navController.navigate("camera") {
                 popUpTo("welcome")
@@ -135,6 +139,15 @@ fun MakiBabyNavHost(
     }
 
     NavHost(navController = navController, startDestination = startDestination) {
+        composable("central_consent") {
+            CentralConsentScreen(
+                onFinished = {
+                    navController.navigate("welcome") {
+                        popUpTo("central_consent") { inclusive = true }
+                    }
+                }
+            )
+        }
         composable("welcome") {
             WelcomeScreen(
                 hasSavedCamera = activeParentTarget != null,
@@ -145,6 +158,7 @@ fun MakiBabyNavHost(
                         navController.navigate("tv")
                     } else if (activeParentTarget != null) {
                         rememberedRole = store.saveRegisteredRole(DeviceRole.PARENT_MOBILE)
+                        DeviceStandbyService.syncRoleUpdate(context)
                         navController.navigate("parent")
                     } else {
                         navController.navigate("pairing")
@@ -155,6 +169,7 @@ fun MakiBabyNavHost(
                         activeParentTarget = room
                         store.setLastActiveRoom(room.roomId, room.roomName)
                         rememberedRole = store.saveRegisteredRole(DeviceRole.PARENT_MOBILE)
+                        DeviceStandbyService.syncRoleUpdate(context)
                         navController.navigate("parent")
                     }
                 },
@@ -170,6 +185,7 @@ fun MakiBabyNavHost(
                 onStartCameraRoom = { requestCameraAndStart(popToWelcome = true) },
                 onConnectParentToRoom = { device ->
                     rememberedRole = store.saveRegisteredRole(DeviceRole.PARENT_MOBILE)
+                    DeviceStandbyService.syncRoleUpdate(context)
                     activeParentTarget = device
                     savedRooms = store.getPairedDevices()
                     navController.navigate("parent") {

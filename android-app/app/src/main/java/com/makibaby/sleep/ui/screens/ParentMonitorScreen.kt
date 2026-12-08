@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.NightlightRound
@@ -46,6 +47,8 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -204,6 +207,11 @@ fun ParentMonitorScreen(
     val speakerMuted by (boundService?.speakerMuted?.collectAsState() ?: remember { mutableStateOf(false) })
     val speakerVolume by (boundService?.speakerVolume?.collectAsState() ?: remember { mutableStateOf(0.85f) })
     val selectedQuality by (boundService?.selectedQuality?.collectAsState() ?: remember { mutableStateOf(VideoQualityPreset.AUTO) })
+    val standbyOnline by (boundService?.standbyOnline?.collectAsState() ?: remember { mutableStateOf(false) })
+    val standbyState by (boundService?.standbyState?.collectAsState() ?: remember { mutableStateOf("OFFLINE") })
+    val remoteMicActive by (boundService?.remoteMicActive?.collectAsState() ?: remember { mutableStateOf(false) })
+    val remoteCameraActive by (boundService?.remoteCameraActive?.collectAsState() ?: remember { mutableStateOf(false) })
+    val remoteCommandError by (boundService?.remoteCommandError?.collectAsState() ?: remember { mutableStateOf<String?>(null) })
     val signalingStatus by (boundService?.signalingClient?.status?.collectAsState()
         ?: remember { mutableStateOf(SignalingStatus.CONNECTING) })
     val remoteTrack by (boundService?.webRtcManager?.remoteVideoTrack?.collectAsState()
@@ -238,6 +246,7 @@ fun ParentMonitorScreen(
         onFullscreenChange(isFullscreen)
     }
 
+    val isStandbyStreaming = !telemetry.cameraOnline && standbyOnline && (remoteMicActive || remoteCameraActive)
     val routeLabel = when (accessState) {
         "pending" -> "Čeka se odobrenje vlasnika"
         "blocked" -> "Uređaj je blokiran"
@@ -247,9 +256,13 @@ fun ParentMonitorScreen(
         else -> when {
             signalingStatus == SignalingStatus.SERVER_UNAVAILABLE -> "Server se pokreće..."
             signalingStatus == SignalingStatus.CONNECTION_LOST -> "Veza prekinuta"
-            !telemetry.cameraOnline && accessState == "approved" -> "Kamera trenutno nije na mreži"
+            !telemetry.cameraOnline && !standbyOnline && accessState == "approved" -> "Uređaj nije na mreži (Offline)"
+            !telemetry.cameraOnline && standbyOnline && !remoteMicActive && !remoteCameraActive && accessState == "approved" ->
+                "Pripravnost · kamera i mikrofon ugašeni"
             signalingStatus == SignalingStatus.RECONNECTING || stats.route == WebRtcConnectionRoute.RECONNECTING -> "Ponovno povezivanje..."
-            stats.route == WebRtcConnectionRoute.DIRECT_P2P || stats.route == WebRtcConnectionRoute.TURN_RELAY -> "Povezano · Pozadinski zvuk aktivan"
+            stats.route == WebRtcConnectionRoute.DIRECT_P2P || stats.route == WebRtcConnectionRoute.TURN_RELAY ->
+                if (isStandbyStreaming) "Aktivan daljinski nadzor" else "Povezano · Pozadinski zvuk aktivan"
+            isStandbyStreaming -> "Pokretanje daljinskog nadzora..."
             else -> "Povezivanje..."
         }
     }
@@ -261,8 +274,9 @@ fun ParentMonitorScreen(
             signalingStatus == SignalingStatus.RECONNECTING ||
             signalingStatus == SignalingStatus.SERVER_UNAVAILABLE ||
             stats.route == WebRtcConnectionRoute.RECONNECTING ||
-            (!telemetry.cameraOnline && accessState == "approved") -> colors.statusWarn
-        stats.route == WebRtcConnectionRoute.DIRECT_P2P || stats.route == WebRtcConnectionRoute.TURN_RELAY -> colors.statusSuccess
+            (!telemetry.cameraOnline && !standbyOnline && accessState == "approved") -> colors.statusWarn
+        stats.route == WebRtcConnectionRoute.DIRECT_P2P || stats.route == WebRtcConnectionRoute.TURN_RELAY ||
+            (standbyOnline && accessState == "approved") -> colors.statusSuccess
         else -> colors.accent
     }
 
@@ -494,12 +508,41 @@ fun ParentMonitorScreen(
                     }
                 }
 
+                remoteCommandError?.let { errMsg ->
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = colors.cardSurfaceSoft),
+                        border = BorderStroke(1.dp, colors.statusError)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = errMsg,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { boundService?.clearRemoteCommandError() }) {
+                                Text("U redu", color = colors.accent)
+                            }
+                        }
+                    }
+                }
+
                 if (showStatusPanel) {
                     ConnectionStatusDetailCard(
                         context = context,
                         signalingStatus = signalingStatus,
                         stats = stats,
                         telemetry = telemetry,
+                        standbyOnline = standbyOnline,
+                        standbyState = standbyState,
+                        remoteMicActive = remoteMicActive,
+                        remoteCameraActive = remoteCameraActive,
                         lastConnectedAtMillis = lastConnectedAtMillis,
                         audioRouteLabel = audioRouteLabel
                     )
@@ -539,8 +582,16 @@ fun ParentMonitorScreen(
                         ) {
                             Text(
                                 text = accessMessage
-                                    ?: if (!telemetry.cameraOnline && accessState == "approved") {
-                                        "Kamera u bebinoj sobi trenutno nije povezana."
+                                    ?: if (accessState == "approved") {
+                                        when {
+                                            remoteMicActive && !remoteCameraActive ->
+                                                "Slušanje uživo je aktivno (kamera je ugašena)."
+                                            standbyOnline && !remoteMicActive && !remoteCameraActive ->
+                                                "Uređaj je u pripravnosti (PRIPRAVNOST).\nIzaberite „Slušaj uživo” ili „Kamera”."
+                                            !telemetry.cameraOnline && !standbyOnline ->
+                                                "Uređaj u bebinoj sobi trenutno nije povezan."
+                                            else -> "Čekanje slike sa kamere..."
+                                        }
                                     } else {
                                         "Čekanje slike sa kamere..."
                                     },
@@ -661,6 +712,108 @@ fun ParentMonitorScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (isTalking) colors.buttonPrimaryFg else colors.textPrimary
                                 )
+                            }
+                        }
+
+                        if (accessState == "approved" && (standbyOnline || telemetry.cameraOnline)) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        boundService?.sendRemoteMonitorCommand(
+                                            if (remoteMicActive) "stop-mic" else "start-mic"
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (remoteMicActive) colors.statusSuccess else colors.cardBorder
+                                    ),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (remoteMicActive) colors.accentSoft else colors.cardSurfaceSoft,
+                                        contentColor = colors.textPrimary
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp)
+                                ) {
+                                    Icon(
+                                        if (remoteMicActive) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp),
+                                        tint = if (remoteMicActive) colors.statusSuccess else colors.textSecondary
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (remoteMicActive) "Zvuk ON" else "Slušaj uživo",
+                                        maxLines = 1,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        boundService?.sendRemoteMonitorCommand(
+                                            if (remoteCameraActive) "stop-camera" else "start-camera"
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (remoteCameraActive) colors.statusSuccess else colors.cardBorder
+                                    ),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (remoteCameraActive) colors.accentSoft else colors.cardSurfaceSoft,
+                                        contentColor = colors.textPrimary
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp)
+                                ) {
+                                    Icon(
+                                        if (remoteCameraActive) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp),
+                                        tint = if (remoteCameraActive) colors.statusSuccess else colors.textSecondary
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (remoteCameraActive) "Kamera ON" else "Kamera",
+                                        maxLines = 1,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+
+                                if (remoteMicActive || remoteCameraActive) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            boundService?.sendRemoteMonitorCommand("stop-monitoring")
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, colors.statusError),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = colors.cardSurfaceSoft,
+                                            contentColor = colors.statusError
+                                        ),
+                                        modifier = Modifier.height(40.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Stop,
+                                            contentDescription = "Završi nadzor",
+                                            modifier = Modifier.size(15.dp),
+                                            tint = colors.statusError
+                                        )
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(
+                                            text = "Završi",
+                                            maxLines = 1,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -951,6 +1104,10 @@ private fun ConnectionStatusDetailCard(
     signalingStatus: SignalingStatus,
     stats: WebRtcStatsSnapshot,
     telemetry: ParentCameraTelemetry,
+    standbyOnline: Boolean,
+    standbyState: String,
+    remoteMicActive: Boolean,
+    remoteCameraActive: Boolean,
     lastConnectedAtMillis: Long?,
     audioRouteLabel: String
 ) {
@@ -976,7 +1133,14 @@ private fun ConnectionStatusDetailCard(
                 color = colors.textPrimary
             )
             Text(
-                text = "Kamera: ${if (telemetry.cameraOnline) "Na mreži" else "Offline"} · Roditelj: ${
+                text = "Soba: ${
+                    when {
+                        telemetry.cameraOnline -> "Aktivna kamera (ONLINE)"
+                        standbyOnline && standbyState == "ACTIVE_MONITORING" -> "Daljinski nadzor (ONLINE)"
+                        standbyOnline -> "Pripravnost (ONLINE)"
+                        else -> "Offline"
+                    }
+                } · Mik: ${if (remoteMicActive) "ON" else "OFF"} · Kam: ${if (remoteCameraActive) "ON" else "OFF"} · Roditelj: ${
                     when (signalingStatus) {
                         SignalingStatus.CONNECTED -> "Povezano"
                         SignalingStatus.CONNECTING -> "Povezivanje"

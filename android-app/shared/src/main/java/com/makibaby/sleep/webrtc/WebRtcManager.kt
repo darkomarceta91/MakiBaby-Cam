@@ -6,8 +6,6 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.util.Log
-import com.makibaby.sleep.detection.MotionDetector
-import com.makibaby.sleep.detection.NightVisionProcessor
 import com.makibaby.sleep.signaling.SignalingClient
 import com.makibaby.sleep.signaling.SignalingStatus
 import com.makibaby.sleep.util.DeviceRole
@@ -82,6 +80,11 @@ data class WebRtcStatsSnapshot(
     val lastUpdatedMillis: Long = 0L
 )
 
+interface VideoFrameProcessor {
+    val shouldProcessI420: Boolean
+    fun processFrame(i420: VideoFrame.I420Buffer, rotation: Int, timestampNs: Long): VideoFrame?
+}
+
 class WebRtcManager(
     private val context: Context,
     private val scope: CoroutineScope,
@@ -99,6 +102,7 @@ class WebRtcManager(
     private val peerConnectionFactory: PeerConnectionFactory
     private val peerConnections = ConcurrentHashMap<String, PeerConnection>()
     private val peerMutexes = ConcurrentHashMap<String, Mutex>()
+    private val mediaMutex = Mutex()
     private val remoteDescriptionReady = ConcurrentHashMap<String, Boolean>()
     private val pendingIceCandidates = ConcurrentHashMap<String, MutableList<IceCandidate>>()
     private val iceRestartJobs = ConcurrentHashMap<String, Job>()
@@ -116,17 +120,16 @@ class WebRtcManager(
     private var statsJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var useFrontCamera = false
-    private var localMediaStarted = false
     private var lastBytesCount: Long = 0L
     private var lastBytesTimestampMs: Long = 0L
 
     @Volatile
-    var nightVisionEnabled: Boolean = false
-
-    @Volatile
     var isVideoMutedLocally: Boolean = false
 
-    var motionDetector: MotionDetector? = null
+    @Volatile
+    var adminTargetDeviceId: String? = null
+
+    var frameProcessor: VideoFrameProcessor? = null
     var iceServersProvider: (suspend () -> List<PeerConnection.IceServer>)? = null
 
     private val _remoteVideoTrack = MutableStateFlow<VideoTrack?>(null)
@@ -134,6 +137,12 @@ class WebRtcManager(
 
     private val _localPreviewTrack = MutableStateFlow<VideoTrack?>(null)
     val localPreviewTrack = _localPreviewTrack.asStateFlow()
+
+    private val _isLocalAudioActive = MutableStateFlow(false)
+    val isLocalAudioActive = _isLocalAudioActive.asStateFlow()
+
+    private val _isLocalVideoActive = MutableStateFlow(false)
+    val isLocalVideoActive = _isLocalVideoActive.asStateFlow()
 
     private val _stats = MutableStateFlow(WebRtcStatsSnapshot())
     val stats = _stats.asStateFlow()
@@ -175,78 +184,207 @@ class WebRtcManager(
         }
     }
 
+    fun hasPeer(remotePeerId: String): Boolean = peerConnections.containsKey(remotePeerId)
+
     fun startLocalMedia(
         enableVideo: Boolean,
         enableAudio: Boolean = role == DeviceRole.CAMERA,
         quality: VideoQualityPreset = VideoQualityPreset.AUTO
     ) {
-        if (localMediaStarted) return
-        localMediaStarted = true
+        scope.launch {
+            setDynamicCameraMedia(enableAudio = enableAudio, enableVideo = enableVideo, quality = quality)
+        }
+    }
 
-        if (role == DeviceRole.CAMERA && enableAudio) {
+    /**
+     * Nezavisno uključuje ili potpuno oslobađa lokalni mikrofon i kameru na uređaju.
+     * Kada je opcija false, odgovarajući hardverski izvor se potpuno zatvara (Standby princip).
+     */
+    suspend fun setDynamicCameraMedia(
+        enableAudio: Boolean,
+        enableVideo: Boolean,
+        quality: VideoQualityPreset = VideoQualityPreset.AUTO
+    ): Boolean = mediaMutex.withLock {
+        if (role != DeviceRole.CAMERA) return@withLock false
+        var changed = false
+
+        // 1. Audio (mikrofon)
+        if (enableAudio && localAudioTrack == null) {
             createOrEnableLocalAudio(enabled = true)
+            _isLocalAudioActive.value = localAudioTrack != null
+            attachAudioTrackToPeers(localAudioTrack)
+            changed = true
+        } else if (!enableAudio && (localAudioTrack != null || audioSource != null)) {
+            detachAudioTrackFromPeers()
+            runCatching { localAudioTrack?.setEnabled(false) }
+            runCatching { localAudioTrack?.dispose() }
+            runCatching { audioSource?.dispose() }
+            localAudioTrack = null
+            audioSource = null
+            _isLocalAudioActive.value = false
+            changed = true
         }
 
-        if (role == DeviceRole.CAMERA && enableVideo) {
-            val enumerator = Camera2Enumerator(context)
-            val deviceName = enumerator.deviceNames.firstOrNull { name ->
-                if (useFrontCamera) enumerator.isFrontFacing(name) else enumerator.isBackFacing(name)
-            } ?: enumerator.deviceNames.firstOrNull()
+        // 2. Video (kamera)
+        if (enableVideo && localVideoTrack == null) {
+            val started = startCameraCapturerInternal(quality)
+            _isLocalVideoActive.value = started
+            if (started) {
+                attachVideoTrackToPeers(localVideoTrack)
+                changed = true
+            }
+        } else if (!enableVideo && (localVideoTrack != null || videoCapturer != null || videoSource != null)) {
+            detachVideoTrackFromPeers()
+            stopCameraCapturerInternal()
+            _isLocalVideoActive.value = false
+            changed = true
+        }
 
-            if (deviceName != null) {
-                videoCapturer = enumerator.createCapturer(deviceName, null)
-                surfaceTextureHelper = SurfaceTextureHelper.create("WebRtcCaptureThread", eglBase.eglBaseContext)
-                videoSource = peerConnectionFactory.createVideoSource(false)
+        if (changed && peerConnections.isNotEmpty()) {
+            val servers = runCatching { iceServersProvider?.invoke() }.getOrNull().orEmpty()
+            peerConnections.keys.forEach { pid ->
+                createPeerAndOffer(pid, servers, forceIceRestart = false, bypassCooldown = true)
+            }
+        }
+        changed
+    }
 
-                val delegateObserver = videoSource!!.capturerObserver
-                val processingObserver = object : CapturerObserver {
-                    override fun onCapturerStarted(success: Boolean) = delegateObserver.onCapturerStarted(success)
-                    override fun onCapturerStopped() = delegateObserver.onCapturerStopped()
-                    override fun onFrameCaptured(frame: VideoFrame) {
-                        val analyzer = motionDetector
-                        val needI420 = nightVisionEnabled || (analyzer != null && analyzer.enabled)
-                        if (!needI420) {
-                            delegateObserver.onFrameCaptured(frame)
-                            return
-                        }
+    private fun startCameraCapturerInternal(quality: VideoQualityPreset): Boolean {
+        val enumerator = Camera2Enumerator(context)
+        val deviceName = enumerator.deviceNames.firstOrNull { name ->
+            if (useFrontCamera) enumerator.isFrontFacing(name) else enumerator.isBackFacing(name)
+        } ?: enumerator.deviceNames.firstOrNull() ?: return false
 
-                        val i420 = frame.buffer.toI420()
-                        if (i420 == null) {
-                            delegateObserver.onFrameCaptured(frame)
-                            return
-                        }
-                        try {
-                            analyzer?.analyzeI420(i420)
-                            if (nightVisionEnabled) {
-                                val enhanced = NightVisionProcessor.enhanceI420Frame(
-                                    i420,
-                                    frame.rotation,
-                                    frame.timestampNs
-                                )
-                                try {
-                                    delegateObserver.onFrameCaptured(enhanced)
-                                } finally {
-                                    enhanced.release()
-                                }
-                            } else {
-                                delegateObserver.onFrameCaptured(frame)
+        return runCatching {
+            val capturer = enumerator.createCapturer(deviceName, null) ?: return@runCatching false
+            val texHelper = SurfaceTextureHelper.create("WebRtcCaptureThread", eglBase.eglBaseContext)
+            val source = peerConnectionFactory.createVideoSource(false)
+
+            val delegateObserver = source.capturerObserver
+            val processingObserver = object : CapturerObserver {
+                override fun onCapturerStarted(success: Boolean) = delegateObserver.onCapturerStarted(success)
+                override fun onCapturerStopped() = delegateObserver.onCapturerStopped()
+                override fun onFrameCaptured(frame: VideoFrame) {
+                    val proc = frameProcessor
+                    if (proc == null || !proc.shouldProcessI420) {
+                        delegateObserver.onFrameCaptured(frame)
+                        return
+                    }
+                    val i420 = frame.buffer.toI420()
+                    if (i420 == null) {
+                        delegateObserver.onFrameCaptured(frame)
+                        return
+                    }
+                    try {
+                        val processed = proc.processFrame(i420, frame.rotation, frame.timestampNs)
+                        if (processed != null) {
+                            try {
+                                delegateObserver.onFrameCaptured(processed)
+                            } finally {
+                                processed.release()
                             }
-                        } finally {
-                            i420.release()
+                        } else {
+                            delegateObserver.onFrameCaptured(frame)
                         }
+                    } finally {
+                        i420.release()
                     }
                 }
+            }
 
-                videoCapturer?.initialize(surfaceTextureHelper, context, processingObserver)
-                videoCapturer?.startCapture(quality.width, quality.height, quality.fps)
-                localVideoTrack = peerConnectionFactory.createVideoTrack("makibaby_video", videoSource)
-                _localPreviewTrack.value = localVideoTrack
+            capturer.initialize(texHelper, context, processingObserver)
+            capturer.startCapture(quality.width, quality.height, quality.fps)
+
+            videoCapturer = capturer
+            surfaceTextureHelper = texHelper
+            videoSource = source
+            localVideoTrack = peerConnectionFactory.createVideoTrack("makibaby_video", source).apply {
+                setEnabled(!isVideoMutedLocally)
+            }
+            _localPreviewTrack.value = localVideoTrack
+            true
+        }.getOrElse { err ->
+            Log.e(TAG, "Failed to start Camera2 capturer: ${err.message}", err)
+            stopCameraCapturerInternal()
+            false
+        }
+    }
+
+    private fun stopCameraCapturerInternal() {
+        _localPreviewTrack.value = null
+        runCatching { videoCapturer?.stopCapture() }
+        runCatching { localVideoTrack?.dispose() }
+        runCatching { videoCapturer?.dispose() }
+        runCatching { videoSource?.dispose() }
+        runCatching { surfaceTextureHelper?.dispose() }
+        localVideoTrack = null
+        videoCapturer = null
+        videoSource = null
+        surfaceTextureHelper = null
+    }
+
+    private fun attachAudioTrackToPeers(track: AudioTrack?) {
+        if (track == null) return
+        peerConnections.values.forEach { pc ->
+            val audioTransceiver = pc.transceivers.firstOrNull {
+                it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO
+            }
+            if (audioTransceiver != null) {
+                runCatching {
+                    audioTransceiver.sender.setTrack(track, false)
+                    audioTransceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                }
+            } else {
+                pc.addTrack(track, listOf("makibaby_stream"))
+            }
+        }
+    }
+
+    private fun detachAudioTrackFromPeers() {
+        peerConnections.values.forEach { pc ->
+            pc.transceivers.firstOrNull {
+                it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO
+            }?.let { transceiver ->
+                runCatching {
+                    transceiver.sender.setTrack(null, false)
+                    transceiver.direction = RtpTransceiver.RtpTransceiverDirection.INACTIVE
+                }
+            }
+        }
+    }
+
+    private fun attachVideoTrackToPeers(track: VideoTrack?) {
+        if (track == null) return
+        peerConnections.values.forEach { pc ->
+            val videoTransceiver = pc.transceivers.firstOrNull {
+                it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
+            }
+            if (videoTransceiver != null) {
+                runCatching {
+                    videoTransceiver.sender.setTrack(track, false)
+                    videoTransceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
+                }
+            } else {
+                pc.addTrack(track, listOf("makibaby_stream"))
+            }
+        }
+    }
+
+    private fun detachVideoTrackFromPeers() {
+        peerConnections.values.forEach { pc ->
+            pc.transceivers.firstOrNull {
+                it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
+            }?.let { transceiver ->
+                runCatching {
+                    transceiver.sender.setTrack(null, false)
+                    transceiver.direction = RtpTransceiver.RtpTransceiverDirection.INACTIVE
+                }
             }
         }
     }
 
     private fun createOrEnableLocalAudio(enabled: Boolean) {
-        if (role == DeviceRole.PARENT_TV) return
+        if (role == DeviceRole.PARENT_TV || role == DeviceRole.ADMIN) return
         if (audioSource == null || localAudioTrack == null) {
             val audioConstraints = MediaConstraints().apply {
                 mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
@@ -257,6 +395,7 @@ class WebRtcManager(
             localAudioTrack = peerConnectionFactory.createAudioTrack("makibaby_audio", audioSource)
         }
         localAudioTrack?.setEnabled(enabled)
+        _isLocalAudioActive.value = enabled
     }
 
     /**
@@ -302,23 +441,26 @@ class WebRtcManager(
                 runCatching { audioSource?.dispose() }
                 localAudioTrack = null
                 audioSource = null
+                _isLocalAudioActive.value = false
             }
         }
     }
 
     fun setLocalAudioEnabled(enabled: Boolean) {
-        if (role == DeviceRole.PARENT_TV) return
+        if (role == DeviceRole.PARENT_TV || role == DeviceRole.ADMIN) return
         if (role == DeviceRole.PARENT_MOBILE) {
             setParentTalkbackActive(enabled)
             return
         }
         localAudioTrack?.setEnabled(enabled)
+        _isLocalAudioActive.value = enabled && localAudioTrack != null
     }
 
     fun setLocalVideoEnabled(enabled: Boolean) {
         if (role != DeviceRole.CAMERA) return
         isVideoMutedLocally = !enabled
         localVideoTrack?.setEnabled(enabled)
+        _isLocalVideoActive.value = enabled && localVideoTrack != null
     }
 
     fun setRemoteAudioVolume(volume0to1: Float) {
@@ -359,7 +501,8 @@ class WebRtcManager(
     fun createPeerAndOffer(
         remotePeerId: String,
         iceServers: List<PeerConnection.IceServer>,
-        forceIceRestart: Boolean = false
+        forceIceRestart: Boolean = false,
+        bypassCooldown: Boolean = false
     ) {
         if (role != DeviceRole.CAMERA) return
         scope.launch {
@@ -373,7 +516,7 @@ class WebRtcManager(
 
                 val activePc = peerConnections[remotePeerId]
                 val lastSent = lastOfferSentAt[remotePeerId] ?: 0L
-                if (!forceIceRestart && activePc != null) {
+                if (!forceIceRestart && !bypassCooldown && activePc != null) {
                     if (activePc.signalingState() != PeerConnection.SignalingState.STABLE) {
                         Log.d(TAG, "[CAMERA peer=$remotePeerId] Skipping duplicate offer (state=${activePc.signalingState()})")
                         return@withLock
@@ -436,7 +579,6 @@ class WebRtcManager(
     ) {
         scope.launch {
             mutexFor(fromPeerId).withLock {
-                // Clean up peers belonging to a different remote peerId (e.g. camera restarted with new peerId)
                 val stalePeers = peerConnections.keys.filter { it != fromPeerId }
                 if (role != DeviceRole.CAMERA && stalePeers.isNotEmpty()) {
                     Log.d(TAG, "[${role.wireValue}] Cleaning stale peers $stalePeers before offer from $fromPeerId")
@@ -475,10 +617,20 @@ class WebRtcManager(
                 remoteDescriptionReady[fromPeerId] = true
                 flushPendingIce(fromPeerId, pc)
 
-                if (role == DeviceRole.PARENT_TV) {
+                val hasVideoInOffer = pc.transceivers.any {
+                    it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO &&
+                        it.direction != RtpTransceiver.RtpTransceiverDirection.INACTIVE
+                }
+                if (!hasVideoInOffer) {
+                    _remoteVideoTrack.value = null
+                }
+
+                if (role == DeviceRole.PARENT_TV || role == DeviceRole.ADMIN) {
                     pc.transceivers.forEach { transceiver ->
                         runCatching {
-                            transceiver.direction = RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
+                            if (transceiver.direction != RtpTransceiver.RtpTransceiverDirection.INACTIVE) {
+                                transceiver.direction = RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
+                            }
                         }
                     }
                 } else if (role == DeviceRole.PARENT_MOBILE && localAudioTrack != null) {
@@ -506,6 +658,7 @@ class WebRtcManager(
                 signalingClient.send(JSONObject().apply {
                     put("type", "answer")
                     put("targetPeerId", fromPeerId)
+                    adminTargetDeviceId?.takeIf { it.isNotBlank() }?.let { put("targetDeviceId", it) }
                     put("sdp", JSONObject().apply {
                         put("type", answer.type.canonicalForm())
                         put("sdp", answer.description)
@@ -577,6 +730,7 @@ class WebRtcManager(
                 signalingClient.send(JSONObject().apply {
                     put("type", "ice-candidate")
                     put("targetPeerId", remotePeerId)
+                    adminTargetDeviceId?.takeIf { it.isNotBlank() }?.let { put("targetDeviceId", it) }
                     put("candidate", JSONObject().apply {
                         put("sdpMid", candidate.sdpMid)
                         put("sdpMLineIndex", candidate.sdpMLineIndex)
@@ -901,15 +1055,13 @@ class WebRtcManager(
         peerConnections.clear()
         _remoteVideoTrack.value = null
         remoteAudioTrack = null
-        try {
-            videoCapturer?.stopCapture()
-        } catch (_: Exception) {
-        }
+        stopCameraCapturerInternal()
         runCatching { localAudioTrack?.dispose() }
-        runCatching { videoCapturer?.dispose() }
-        runCatching { videoSource?.dispose() }
         runCatching { audioSource?.dispose() }
-        runCatching { surfaceTextureHelper?.dispose() }
+        localAudioTrack = null
+        audioSource = null
+        _isLocalAudioActive.value = false
+        _isLocalVideoActive.value = false
         runCatching { peerConnectionFactory.dispose() }
         runCatching { eglBase.release() }
     }

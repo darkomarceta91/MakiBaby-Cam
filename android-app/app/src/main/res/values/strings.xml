@@ -14,4 +14,8 @@
     <string name="notif_channel_alerts_vibrate_only_name">Važna obaveštenja (samo vibracija)</string>
     <string name="notif_channel_alerts_silent_name">Tiha obaveštenja</string>
     <string name="notif_channel_alerts_desc">Upozorenja o vezi, bateriji, zahtevima za pristup i zvuku u sobi</string>
+    <string name="notif_channel_standby_name">Pripravnost uređaja (Standby)</string>
+    <string name="notif_channel_standby_desc">Prikazuje kada je uređaj spreman za daljinski nadzor bez aktivne kamere i mikrofona</string>
+    <string name="notif_channel_recovery_name">Obnova pripravnosti</string>
+    <string name="notif_channel_recovery_desc">Obaveštenja kada je potrebno otvoriti aplikaciju nakon restarta uređaja</string>
 </resources>

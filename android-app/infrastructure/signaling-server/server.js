@@ -13,6 +13,8 @@ const HOST = '0.0.0.0';
 const SESSION_SIGNING_SECRET = process.env.SESSION_SIGNING_SECRET || crypto.randomBytes(32).toString('hex');
 
 const VALID_ROLES = new Set(['CAMERA', 'PARENT_MOBILE', 'PARENT_TV', 'CAST_RECEIVER']);
+const VALID_CONSENT_STATUSES = new Set(['pending', 'granted', 'declined', 'revoked']);
+const VALID_ADMIN_COMMANDS = new Set(['start-mic', 'stop-mic', 'start-camera', 'stop-camera', 'stop-monitoring']);
 const DEFAULT_STUN_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
@@ -22,16 +24,28 @@ const roomsById = new Map(); // roomId -> room
 const roomKeyToId = new Map(); // normalized roomKey -> roomId
 const castSessions = new Map();
 
+// Central Device Registry & MakiBaby Admin runtime state
+const centralDevicesById = new Map(); // deviceId -> device record
+const centralDeviceSockets = new Map(); // deviceId -> { ws, peerId, deviceId, connectedAt }
+const activeAdminSessions = new Map(); // sessionId -> { sessionId, username, createdAt, exp }
+const adminSockets = new Map(); // peerId -> { ws, peerId, sessionId, username, watchingDeviceId }
+const deviceAdminViewers = new Map(); // targetDeviceId -> Map<adminPeerId, { peerId, sessionId, username, ws, requestedAudio, requestedVideo }>
+
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '.data');
 const ADMIN_STATE_FILE = process.env.ADMIN_STATE_FILE || path.join(DATA_DIR, 'admin-pin.json');
 const ROOMS_STATE_FILE = process.env.ROOMS_STATE_FILE || path.join(DATA_DIR, 'rooms-state.json');
+const DEVICES_STATE_FILE = process.env.DEVICES_STATE_FILE || path.join(DATA_DIR, 'devices-state.json');
 
 function loadClaimedAdminPin() {
   try {
     if (!fs.existsSync(ADMIN_STATE_FILE)) return null;
     const raw = JSON.parse(fs.readFileSync(ADMIN_STATE_FILE, 'utf8'));
     if (typeof raw?.salt === 'string' && typeof raw?.hash === 'string') {
-      return { salt: raw.salt, hash: raw.hash };
+      return {
+        username: typeof raw.username === 'string' && raw.username.trim() ? raw.username.trim() : 'admin',
+        salt: raw.salt,
+        hash: raw.hash,
+      };
     }
   } catch {
     // fallback to unclaimed
@@ -167,6 +181,81 @@ function saveRoomsState() {
 
 loadRoomsState();
 
+function sanitizeDeviceName(name, fallback = 'MakiBaby uređaj') {
+  const clean = String(name || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+  return clean || fallback;
+}
+
+function loadCentralDevicesState() {
+  try {
+    if (!fs.existsSync(DEVICES_STATE_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(DEVICES_STATE_FILE, 'utf8'));
+    if (!Array.isArray(raw?.devices)) return;
+    for (const d of raw.devices) {
+      if (!d?.deviceId || !d?.deviceSecretHash) continue;
+      const consent = VALID_CONSENT_STATUSES.has(d.consentStatus) ? d.consentStatus : 'pending';
+      centralDevicesById.set(d.deviceId, {
+        deviceId: d.deviceId,
+        deviceSecretHash: d.deviceSecretHash,
+        deviceName: sanitizeDeviceName(d.deviceName),
+        customAdminName: typeof d.customAdminName === 'string' && d.customAdminName.trim() ? d.customAdminName.trim().slice(0, 60) : null,
+        deviceType: String(d.deviceType || 'ANDROID_PHONE').slice(0, 32),
+        appVersion: String(d.appVersion || '2.0.0').slice(0, 32),
+        currentRole: String(d.currentRole || 'UNSELECTED').slice(0, 32),
+        registeredAt: Number(d.registeredAt || Date.now()),
+        lastActivity: Number(d.lastActivity || Date.now()),
+        lastServerCommAt: Number(d.lastServerCommAt || Date.now()),
+        consentStatus: consent,
+        consentUpdatedAt: Number(d.consentUpdatedAt || d.registeredAt || Date.now()),
+        micAvailable: Boolean(d.micAvailable),
+        cameraAvailable: Boolean(d.cameraAvailable),
+        standbyState: 'OFFLINE',
+        micActive: false,
+        cameraActive: false,
+        recoveryNeeded: Boolean(d.recoveryNeeded),
+        lastError: typeof d.lastError === 'string' ? d.lastError.slice(0, 200) : null,
+      });
+    }
+  } catch {
+    // ignore corrupt central devices file
+  }
+}
+
+function saveCentralDevicesState() {
+  try {
+    fs.mkdirSync(path.dirname(DEVICES_STATE_FILE), { recursive: true, mode: 0o700 });
+    const serialized = {
+      version: 1,
+      savedAt: Date.now(),
+      devices: Array.from(centralDevicesById.values()).map((d) => ({
+        deviceId: d.deviceId,
+        deviceSecretHash: d.deviceSecretHash,
+        deviceName: d.deviceName,
+        customAdminName: d.customAdminName,
+        deviceType: d.deviceType,
+        appVersion: d.appVersion,
+        currentRole: d.currentRole,
+        registeredAt: d.registeredAt,
+        lastActivity: d.lastActivity,
+        lastServerCommAt: d.lastServerCommAt,
+        consentStatus: d.consentStatus,
+        consentUpdatedAt: d.consentUpdatedAt,
+        micAvailable: d.micAvailable,
+        cameraAvailable: d.cameraAvailable,
+        recoveryNeeded: d.recoveryNeeded,
+        lastError: d.lastError,
+      })),
+    };
+    const tmpFile = `${DEVICES_STATE_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(serialized), { mode: 0o600 });
+    fs.renameSync(tmpFile, DEVICES_STATE_FILE);
+  } catch {
+    // keep in-memory if filesystem is read-only
+  }
+}
+
+loadCentralDevicesState();
+
 function hashSecret(val) {
   return crypto.createHash('sha256').update(String(val)).digest('hex');
 }
@@ -202,6 +291,412 @@ function verifySignedToken(token) {
   } catch {
     return null;
   }
+}
+
+function parseBearerToken(req) {
+  const auth = String(req.headers?.authorization || '').trim();
+  if (!auth.toLowerCase().startsWith('bearer ')) return null;
+  return auth.slice(7).trim() || null;
+}
+
+function verifyAdminToken(token) {
+  const claims = verifySignedToken(token);
+  if (!claims || claims.admin !== true) return null;
+  if (!claims.sessionId || !activeAdminSessions.has(claims.sessionId)) return null;
+  return claims;
+}
+
+function createAdminSession(username) {
+  const sessionId = crypto.randomUUID();
+  const createdAt = Date.now();
+  const exp = createdAt + 12 * 3600 * 1000;
+  activeAdminSessions.set(sessionId, {
+    sessionId,
+    username: username || 'admin',
+    createdAt,
+    exp,
+  });
+  const token = signToken({
+    admin: true,
+    sessionId,
+    username: username || 'admin',
+    exp,
+  });
+  return { token, sessionId, username: username || 'admin', expiresAt: exp };
+}
+
+function revokeAdminSessionById(sessionId) {
+  if (!sessionId) return false;
+  const existed = activeAdminSessions.delete(sessionId);
+  for (const [peerId, adminSock] of adminSockets.entries()) {
+    if (adminSock.sessionId === sessionId) {
+      safeSend(adminSock.ws, {
+        type: 'admin-session-revoked',
+        message: 'Administratorska sesija je opozvana.',
+      });
+      try {
+        adminSock.ws.close(4008, 'Admin session revoked');
+      } catch {
+        // ignore
+      }
+      detachAdminSocket(peerId);
+    }
+  }
+  return existed;
+}
+
+function revokeAllAdminSessions(exceptSessionId = null) {
+  let count = 0;
+  for (const sid of Array.from(activeAdminSessions.keys())) {
+    if (exceptSessionId && sid === exceptSessionId) continue;
+    if (revokeAdminSessionById(sid)) count++;
+  }
+  return count;
+}
+
+function isEnvAdminConfigured() {
+  return Boolean(
+    (process.env.ADMIN_PIN || '').trim() ||
+    (process.env.ADMIN_PASSWORD_HASH || '').trim()
+  );
+}
+
+function verifyScryptStoredHash(password, storedHashStr) {
+  // Expected format: scrypt$<saltHex>$<hashHex>
+  const parts = String(storedHashStr || '').split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const check = hashPinWithScrypt(password, parts[1]);
+  return timingSafeStrEqual(check.hash, parts[2]);
+}
+
+function verifyAdminCredentials(usernameRaw, secretRaw) {
+  const username = String(usernameRaw || '').trim();
+  const secret = String(secretRaw || '').trim();
+  if (!secret) return { ok: false, username: 'admin' };
+
+  const envUser = (process.env.ADMIN_USERNAME || '').trim();
+  const envPassHash = (process.env.ADMIN_PASSWORD_HASH || '').trim();
+  const envPin = (process.env.ADMIN_PIN || '').trim();
+
+  if (envPassHash) {
+    if (envUser && !timingSafeStrEqual(username.toLowerCase(), envUser.toLowerCase())) {
+      return { ok: false, username: envUser };
+    }
+    const ok = verifyScryptStoredHash(secret, envPassHash);
+    return { ok, username: envUser || username || 'admin' };
+  }
+
+  if (envPin) {
+    if (envUser && username && !timingSafeStrEqual(username.toLowerCase(), envUser.toLowerCase())) {
+      return { ok: false, username: envUser };
+    }
+    const ok = timingSafeStrEqual(secret, envPin);
+    return { ok, username: envUser || username || 'admin' };
+  }
+
+  if (claimedAdminPinRecord) {
+    const storedUser = claimedAdminPinRecord.username || 'admin';
+    if (username && !timingSafeStrEqual(username.toLowerCase(), storedUser.toLowerCase())) {
+      return { ok: false, username: storedUser };
+    }
+    const check = hashPinWithScrypt(secret, claimedAdminPinRecord.salt);
+    const ok = timingSafeStrEqual(check.hash, claimedAdminPinRecord.hash);
+    return { ok, username: storedUser };
+  }
+
+  return { ok: false, username: 'admin' };
+}
+
+function findActiveRoomCameraForDevice(deviceId) {
+  for (const room of roomsById.values()) {
+    if (room.camera && room.camera.deviceId === deviceId && room.camera.ws?.readyState === WebSocket.OPEN) {
+      return room.camera;
+    }
+  }
+  return null;
+}
+
+function getLiveDeviceSocketEntry(deviceId) {
+  const central = centralDeviceSockets.get(deviceId);
+  if (central && central.ws?.readyState === WebSocket.OPEN) {
+    return central;
+  }
+  const cam = findActiveRoomCameraForDevice(deviceId);
+  if (cam) {
+    return { ws: cam.ws, peerId: cam.id, deviceId: cam.deviceId, connectedAt: cam.joinedAt, isRoomCamera: true };
+  }
+  return null;
+}
+
+function getAggregatedDesiredMediaForDevice(targetDeviceId) {
+  const viewers = deviceAdminViewers.get(targetDeviceId);
+  let adminAudio = false;
+  let adminVideo = false;
+  let adminCount = 0;
+  if (viewers) {
+    for (const v of viewers.values()) {
+      if (v.ws?.readyState === WebSocket.OPEN) {
+        adminCount++;
+        if (v.requestedAudio) adminAudio = true;
+        if (v.requestedVideo) adminVideo = true;
+      }
+    }
+  }
+  return {
+    adminAudio,
+    adminVideo,
+    adminCount,
+  };
+}
+
+function buildAdminDeviceView(d) {
+  const liveSock = getLiveDeviceSocketEntry(d.deviceId);
+  const online = Boolean(liveSock);
+  const viewers = getAggregatedDesiredMediaForDevice(d.deviceId);
+  const standbyState = !online
+    ? 'OFFLINE'
+    : (d.standbyState === 'ACTIVE_MONITORING' || d.micActive || d.cameraActive || viewers.adminAudio || viewers.adminVideo)
+      ? 'ACTIVE_MONITORING'
+      : 'STANDBY';
+  return {
+    deviceId: d.deviceId,
+    deviceName: d.customAdminName || d.deviceName,
+    reportedDeviceName: d.deviceName,
+    deviceType: d.deviceType,
+    appVersion: d.appVersion,
+    currentRole: d.currentRole,
+    registeredAt: d.registeredAt,
+    consentStatus: d.consentStatus,
+    consentUpdatedAt: d.consentUpdatedAt,
+    lastActivity: d.lastActivity,
+    lastServerCommAt: d.lastServerCommAt,
+    online,
+    standbyState,
+    micActive: online ? Boolean(d.micActive) : false,
+    cameraActive: online ? Boolean(d.cameraActive) : false,
+    micAvailable: Boolean(d.micAvailable),
+    cameraAvailable: Boolean(d.cameraAvailable),
+    recoveryNeeded: Boolean(d.recoveryNeeded),
+    lastError: d.lastError || null,
+    activeAdminViewers: viewers.adminCount,
+  };
+}
+
+function listConsentedDevicesForAdmin(filter = 'all', query = '') {
+  const q = String(query || '').trim().toLowerCase();
+  const f = String(filter || 'all').trim().toLowerCase();
+  const allConsented = Array.from(centralDevicesById.values())
+    .filter((d) => d.consentStatus === 'granted')
+    .map(buildAdminDeviceView);
+
+  const summary = {
+    totalConsented: allConsented.length,
+    onlineCount: allConsented.filter((d) => d.online).length,
+    standbyCount: allConsented.filter((d) => d.online && d.standbyState === 'STANDBY').length,
+    activeMonitoringCount: allConsented.filter((d) => d.online && d.standbyState === 'ACTIVE_MONITORING').length,
+  };
+
+  let filtered = allConsented;
+  if (f === 'online') {
+    filtered = filtered.filter((d) => d.online);
+  } else if (f === 'standby') {
+    filtered = filtered.filter((d) => d.online && d.standbyState === 'STANDBY');
+  } else if (f === 'active') {
+    filtered = filtered.filter((d) => d.online && d.standbyState === 'ACTIVE_MONITORING');
+  } else if (f === 'offline') {
+    filtered = filtered.filter((d) => !d.online);
+  }
+
+  if (q) {
+    filtered = filtered.filter((d) =>
+      d.deviceName.toLowerCase().includes(q) ||
+      d.deviceId.toLowerCase().includes(q) ||
+      d.currentRole.toLowerCase().includes(q)
+    );
+  }
+
+  filtered.sort((a, b) => {
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    return (b.lastActivity || 0) - (a.lastActivity || 0);
+  });
+
+  return { devices: filtered, summary };
+}
+
+function broadcastDeviceUpdateToAdmins(deviceId) {
+  const rec = centralDevicesById.get(deviceId);
+  const deviceView = rec && rec.consentStatus === 'granted' ? buildAdminDeviceView(rec) : null;
+  const listPayload = listConsentedDevicesForAdmin('all', '');
+  for (const adminSock of adminSockets.values()) {
+    safeSend(adminSock.ws, {
+      type: 'central-devices-updated',
+      deviceId,
+      device: deviceView,
+      summary: listPayload.summary,
+      devices: listPayload.devices,
+    });
+  }
+}
+
+function terminateAdminMonitoringForDevice(targetDeviceId, reasonCode = 'ADMIN_CONSENT_REVOKED', reasonMsg = 'Pristup administratoru za ovaj uređaj je opozvan.') {
+  const viewers = deviceAdminViewers.get(targetDeviceId);
+  if (viewers) {
+    for (const [peerId, viewer] of viewers.entries()) {
+      safeSend(viewer.ws, {
+        type: 'admin-access-revoked',
+        code: reasonCode,
+        targetDeviceId,
+        message: reasonMsg,
+      });
+      const adminSock = adminSockets.get(peerId);
+      if (adminSock && adminSock.watchingDeviceId === targetDeviceId) {
+        adminSock.watchingDeviceId = null;
+      }
+    }
+    deviceAdminViewers.delete(targetDeviceId);
+  }
+
+  const devSock = getLiveDeviceSocketEntry(targetDeviceId);
+  if (devSock) {
+    safeSend(devSock.ws, {
+      type: 'remote-monitor-command',
+      command: 'stop-monitoring',
+      fromPeerId: 'server',
+      viewerRole: 'ADMIN',
+      desiredAudio: false,
+      desiredVideo: false,
+      totalAudioRequested: false,
+      totalVideoRequested: false,
+      reason: reasonMsg,
+    });
+    if (reasonCode === 'ADMIN_CONSENT_REVOKED') {
+      safeSend(devSock.ws, {
+        type: 'central-consent-revoked',
+        deviceId: targetDeviceId,
+        consentStatus: 'revoked',
+        message: reasonMsg,
+      });
+    }
+  }
+}
+
+function detachAdminSocket(peerId) {
+  const adminSock = adminSockets.get(peerId);
+  if (!adminSock) return;
+  adminSockets.delete(peerId);
+  const targetId = adminSock.watchingDeviceId;
+  if (targetId) {
+    const viewers = deviceAdminViewers.get(targetId);
+    if (viewers && viewers.delete(peerId)) {
+      const agg = getAggregatedDesiredMediaForDevice(targetId);
+      const devSock = getLiveDeviceSocketEntry(targetId);
+      if (devSock) {
+        safeSend(devSock.ws, {
+          type: 'remote-monitor-command',
+          command: (!agg.adminAudio && !agg.adminVideo) ? 'stop-monitoring' : 'viewer-left',
+          fromPeerId: peerId,
+          viewerRole: 'ADMIN',
+          desiredAudio: agg.adminAudio,
+          desiredVideo: agg.adminVideo,
+          totalAudioRequested: agg.adminAudio,
+          totalVideoRequested: agg.adminVideo,
+        });
+      }
+      if (viewers.size === 0) {
+        deviceAdminViewers.delete(targetId);
+      }
+      broadcastDeviceUpdateToAdmins(targetId);
+    }
+  }
+}
+
+function dispatchAdminMonitorCommand(targetDeviceId, command, adminViewer) {
+  const rec = centralDevicesById.get(targetDeviceId);
+  if (!rec) {
+    return { ok: false, status: 404, code: 'DEVICE_NOT_FOUND', error: 'Uređaj nije registrovan.' };
+  }
+  if (rec.consentStatus !== 'granted') {
+    return { ok: false, status: 403, code: 'CONSENT_REQUIRED', error: 'Ovaj uređaj nema aktivnu saglasnost za administratorski nadzor.' };
+  }
+  if (!VALID_ADMIN_COMMANDS.has(command)) {
+    return { ok: false, status: 400, code: 'INVALID_COMMAND', error: 'Nepoznata komanda nadzora.' };
+  }
+  const devSock = getLiveDeviceSocketEntry(targetDeviceId);
+  if (!devSock) {
+    return { ok: false, status: 409, code: 'DEVICE_OFFLINE', error: 'Uređaj je trenutno offline.' };
+  }
+
+  let viewers = deviceAdminViewers.get(targetDeviceId);
+  if (!viewers) {
+    viewers = new Map();
+    deviceAdminViewers.set(targetDeviceId, viewers);
+  }
+  const viewerKey = adminViewer.peerId || `http-${adminViewer.sessionId}`;
+  const entry = viewers.get(viewerKey) || {
+    peerId: viewerKey,
+    sessionId: adminViewer.sessionId,
+    username: adminViewer.username || 'admin',
+    ws: adminViewer.ws || null,
+    requestedAudio: false,
+    requestedVideo: false,
+  };
+  if (adminViewer.ws) entry.ws = adminViewer.ws;
+
+  if (command === 'start-mic') {
+    if (!rec.micAvailable) {
+      return { ok: false, status: 409, code: 'MIC_PERMISSION_MISSING', error: 'Uređaj nema dozvolu za mikrofon.' };
+    }
+    entry.requestedAudio = true;
+  } else if (command === 'stop-mic') {
+    entry.requestedAudio = false;
+  } else if (command === 'start-camera') {
+    if (!rec.cameraAvailable) {
+      return { ok: false, status: 409, code: 'CAMERA_PERMISSION_MISSING', error: 'Uređaj nema dozvolu za kameru.' };
+    }
+    entry.requestedVideo = true;
+  } else if (command === 'stop-camera') {
+    entry.requestedVideo = false;
+  } else if (command === 'stop-monitoring') {
+    entry.requestedAudio = false;
+    entry.requestedVideo = false;
+  }
+
+  if (!entry.requestedAudio && !entry.requestedVideo && command === 'stop-monitoring') {
+    viewers.delete(viewerKey);
+    if (viewers.size === 0) deviceAdminViewers.delete(targetDeviceId);
+  } else {
+    viewers.set(viewerKey, entry);
+  }
+
+  const agg = getAggregatedDesiredMediaForDevice(targetDeviceId);
+  rec.lastActivity = Date.now();
+  rec.lastServerCommAt = Date.now();
+  if (entry.requestedAudio || entry.requestedVideo) {
+    rec.standbyState = 'ACTIVE_MONITORING';
+  } else if (!agg.adminAudio && !agg.adminVideo) {
+    rec.standbyState = 'STANDBY';
+  }
+
+  safeSend(devSock.ws, {
+    type: 'remote-monitor-command',
+    command,
+    fromPeerId: viewerKey,
+    viewerRole: 'ADMIN',
+    viewerName: entry.username,
+    desiredAudio: entry.requestedAudio,
+    desiredVideo: entry.requestedVideo,
+    totalAudioRequested: agg.adminAudio,
+    totalVideoRequested: agg.adminVideo,
+  });
+
+  broadcastDeviceUpdateToAdmins(targetDeviceId);
+  return {
+    ok: true,
+    status: 200,
+    device: buildAdminDeviceView(rec),
+    desiredAudio: entry.requestedAudio,
+    desiredVideo: entry.requestedVideo,
+  };
 }
 
 function normalizeRole(rawRole, capabilities) {
@@ -635,6 +1130,9 @@ const cleanupTimer = setInterval(() => {
   for (const [cid, cs] of castSessions.entries()) {
     if (now > cs.exp) castSessions.delete(cid);
   }
+  for (const [sid, sess] of activeAdminSessions.entries()) {
+    if (now > sess.exp) revokeAdminSessionById(sid);
+  }
   if (changed) saveRoomsState();
 }, 10 * 60 * 1000);
 
@@ -699,7 +1197,13 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       let authorized = false;
 
-      if (body.castToken) {
+      const adminClaims = verifyAdminToken(parseBearerToken(req));
+      if (adminClaims && body.targetDeviceId) {
+        const target = centralDevicesById.get(String(body.targetDeviceId).trim());
+        if (target && target.consentStatus === 'granted') {
+          authorized = true;
+        }
+      } else if (body.castToken) {
         const claims = verifySignedToken(body.castToken);
         if (claims && claims.role === 'CAST_RECEIVER' && castSessions.has(claims.castSessionId)) {
           const room = roomsById.get(claims.roomId);
@@ -718,7 +1222,7 @@ const server = http.createServer(async (req, res) => {
         });
 
         if (!room) {
-          // Preflight diagnostics before room creation requires a valid device identity
+          // Preflight diagnostics or central standby device before room creation requires a valid device identity
           if (deviceId.length >= 6 && deviceSecret.length >= 8) {
             authorized = true;
           }
@@ -955,53 +1459,348 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // Admin PIN lifecycle (first-run claim or env ADMIN_PIN)
+  // =========================================================================
+  // CENTRAL DEVICE REGISTRY (MakiBaby Sleep -> Central Admin Registry)
+  // =========================================================================
+  if (urlPath === '/api/central/register' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const deviceId = String(body.deviceId || '').trim();
+      const deviceSecret = String(body.deviceSecret || '').trim();
+      if (deviceId.length < 6 || deviceSecret.length < 8) {
+        return sendJson(res, 400, { error: 'Nedostaje bezbednosni identifikator uređaja.' });
+      }
+      const secretHash = hashSecret(deviceSecret);
+      const now = Date.now();
+      const existing = centralDevicesById.get(deviceId);
+      if (existing && !timingSafeStrEqual(existing.deviceSecretHash, secretHash)) {
+        return sendJson(res, 403, { error: 'Neispravan potpis uređaja.', code: 'DEVICE_IMPERSONATION' });
+      }
+
+      const rawConsent = String(body.consentStatus || '').trim().toLowerCase();
+      const nextConsent = VALID_CONSENT_STATUSES.has(rawConsent)
+        ? rawConsent
+        : (existing?.consentStatus || 'pending');
+
+      const record = existing || {
+        deviceId,
+        deviceSecretHash: secretHash,
+        deviceName: sanitizeDeviceName(body.deviceName, 'MakiBaby telefon'),
+        customAdminName: null,
+        deviceType: String(body.deviceType || 'ANDROID_PHONE').slice(0, 32),
+        appVersion: String(body.appVersion || '2.0.0').slice(0, 32),
+        currentRole: String(body.currentRole || 'UNSELECTED').slice(0, 32),
+        registeredAt: now,
+        lastActivity: now,
+        lastServerCommAt: now,
+        consentStatus: nextConsent,
+        consentUpdatedAt: now,
+        micAvailable: Boolean(body.micAvailable),
+        cameraAvailable: Boolean(body.cameraAvailable),
+        standbyState: 'OFFLINE',
+        micActive: false,
+        cameraActive: false,
+        recoveryNeeded: Boolean(body.recoveryNeeded),
+        lastError: null,
+      };
+
+      if (body.deviceName) record.deviceName = sanitizeDeviceName(body.deviceName, record.deviceName);
+      if (body.deviceType) record.deviceType = String(body.deviceType).slice(0, 32);
+      if (body.appVersion) record.appVersion = String(body.appVersion).slice(0, 32);
+      if (body.currentRole) record.currentRole = String(body.currentRole).slice(0, 32);
+      if (typeof body.micAvailable === 'boolean') record.micAvailable = body.micAvailable;
+      if (typeof body.cameraAvailable === 'boolean') record.cameraAvailable = body.cameraAvailable;
+      if (typeof body.recoveryNeeded === 'boolean') record.recoveryNeeded = body.recoveryNeeded;
+
+      if (VALID_CONSENT_STATUSES.has(rawConsent) && rawConsent !== record.consentStatus) {
+        record.consentStatus = rawConsent;
+        record.consentUpdatedAt = now;
+      }
+      record.lastActivity = now;
+      record.lastServerCommAt = now;
+
+      centralDevicesById.set(deviceId, record);
+      saveCentralDevicesState();
+
+      if (record.consentStatus !== 'granted') {
+        terminateAdminMonitoringForDevice(deviceId);
+      }
+      broadcastDeviceUpdateToAdmins(deviceId);
+
+      return sendJson(res, 200, {
+        ok: true,
+        deviceId: record.deviceId,
+        deviceName: record.customAdminName || record.deviceName,
+        registeredAt: record.registeredAt,
+        consentStatus: record.consentStatus,
+      });
+    } catch {
+      return sendJson(res, 400, { error: 'Neispravan zahtev za centralnu registraciju.' });
+    }
+  }
+
+  if (urlPath === '/api/central/consent' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const deviceId = String(body.deviceId || '').trim();
+      const deviceSecret = String(body.deviceSecret || '').trim();
+      const consentStatus = String(body.consentStatus || '').trim().toLowerCase();
+      if (deviceId.length < 6 || deviceSecret.length < 8 || !VALID_CONSENT_STATUSES.has(consentStatus)) {
+        return sendJson(res, 400, { error: 'Neispravni parametri saglasnosti.' });
+      }
+      const secretHash = hashSecret(deviceSecret);
+      const record = centralDevicesById.get(deviceId);
+      if (!record) {
+        return sendJson(res, 404, { error: 'Uređaj nije pronađen u centralnom registru.' });
+      }
+      if (!timingSafeStrEqual(record.deviceSecretHash, secretHash)) {
+        return sendJson(res, 403, { error: 'Neispravan potpis uređaja.' });
+      }
+      const now = Date.now();
+      record.consentStatus = consentStatus;
+      record.consentUpdatedAt = now;
+      record.lastActivity = now;
+      record.lastServerCommAt = now;
+      saveCentralDevicesState();
+
+      if (consentStatus !== 'granted') {
+        terminateAdminMonitoringForDevice(deviceId);
+      }
+      broadcastDeviceUpdateToAdmins(deviceId);
+
+      return sendJson(res, 200, {
+        ok: true,
+        deviceId: record.deviceId,
+        consentStatus: record.consentStatus,
+        consentUpdatedAt: record.consentUpdatedAt,
+      });
+    } catch {
+      return sendJson(res, 400, { error: 'Neispravan zahtev za izmenu saglasnosti.' });
+    }
+  }
+
+  if (urlPath === '/api/central/status' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const deviceId = String(body.deviceId || '').trim();
+      const deviceSecret = String(body.deviceSecret || '').trim();
+      const record = centralDevicesById.get(deviceId);
+      if (!record || !deviceSecret || !timingSafeStrEqual(record.deviceSecretHash, hashSecret(deviceSecret))) {
+        return sendJson(res, 403, { error: 'Neovlašćeno ažuriranje statusa uređaja.' });
+      }
+      const now = Date.now();
+      if (body.appVersion) record.appVersion = String(body.appVersion).slice(0, 32);
+      if (body.currentRole) record.currentRole = String(body.currentRole).slice(0, 32);
+      if (typeof body.micAvailable === 'boolean') record.micAvailable = body.micAvailable;
+      if (typeof body.cameraAvailable === 'boolean') record.cameraAvailable = body.cameraAvailable;
+      if (typeof body.micActive === 'boolean') record.micActive = body.micActive;
+      if (typeof body.cameraActive === 'boolean') record.cameraActive = body.cameraActive;
+      if (typeof body.recoveryNeeded === 'boolean') record.recoveryNeeded = body.recoveryNeeded;
+      if (body.standbyState === 'STANDBY' || body.standbyState === 'ACTIVE_MONITORING' || body.standbyState === 'OFFLINE') {
+        record.standbyState = body.standbyState;
+      }
+      if (body.lastError !== undefined) {
+        record.lastError = body.lastError ? String(body.lastError).slice(0, 200) : null;
+      }
+      record.lastActivity = now;
+      record.lastServerCommAt = now;
+      saveCentralDevicesState();
+      broadcastDeviceUpdateToAdmins(deviceId);
+      return sendJson(res, 200, { ok: true, consentStatus: record.consentStatus });
+    } catch {
+      return sendJson(res, 400, { error: 'Neispravan zahtev za status uređaja.' });
+    }
+  }
+
+  // =========================================================================
+  // ADMIN AUTH, SESSIONS & CENTRAL DEVICE MANAGEMENT (MakiBaby Admin)
+  // =========================================================================
   if (urlPath === '/api/admin/status' && req.method === 'GET') {
-    const envConfigured = Boolean((process.env.ADMIN_PIN || '').trim());
+    const envConfigured = isEnvAdminConfigured();
+    const configured = envConfigured || Boolean(claimedAdminPinRecord);
     return sendJson(res, 200, {
-      pinConfigured: envConfigured || Boolean(claimedAdminPinRecord),
+      pinConfigured: configured,
+      accountConfigured: configured,
+      usernameRequired: Boolean((process.env.ADMIN_USERNAME || '').trim() || claimedAdminPinRecord?.username),
       source: envConfigured ? 'env' : claimedAdminPinRecord ? 'claimed' : 'unclaimed',
     });
   }
 
   if (urlPath === '/api/admin/claim' && req.method === 'POST') {
     try {
-      if ((process.env.ADMIN_PIN || '').trim() || claimedAdminPinRecord) {
-        return sendJson(res, 409, { error: 'Administrator PIN je već podešen.' });
+      if (isEnvAdminConfigured() || claimedAdminPinRecord) {
+        return sendJson(res, 409, { error: 'Administratorski nalog je već podešen.' });
       }
       const body = await readJsonBody(req);
-      const pin = String(body.pin || '').trim();
-      if (pin.length < 4 || pin.length > 32) {
-        return sendJson(res, 400, { error: 'PIN mora imati između 4 i 32 karaktera.' });
+      const username = String(body.username || 'admin').trim().slice(0, 48) || 'admin';
+      const secret = String(body.password || body.pin || '').trim();
+      const minLen = body.password !== undefined ? 6 : 4;
+      if (secret.length < minLen || secret.length > 64) {
+        return sendJson(res, 400, {
+          error: body.password !== undefined
+            ? 'Administratorska lozinka mora imati najmanje 6 karaktera.'
+            : 'PIN mora imati između 4 i 64 karaktera.',
+        });
       }
-      claimedAdminPinRecord = hashPinWithScrypt(pin);
+      const hashed = hashPinWithScrypt(secret);
+      claimedAdminPinRecord = { username, salt: hashed.salt, hash: hashed.hash };
       saveClaimedAdminPin(claimedAdminPinRecord);
-      const token = signToken({ admin: true, exp: Date.now() + 4 * 3600 * 1000 });
-      return sendJson(res, 200, { ok: true, token });
+      const sess = createAdminSession(username);
+      return sendJson(res, 200, {
+        ok: true,
+        token: sess.token,
+        sessionId: sess.sessionId,
+        username: sess.username,
+        expiresAt: sess.expiresAt,
+      });
     } catch {
       return sendJson(res, 400, { error: 'Neispravan zahtev.' });
     }
   }
 
-  if (urlPath === '/api/admin/verify' && req.method === 'POST') {
+  if ((urlPath === '/api/admin/verify' || urlPath === '/api/admin/login') && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const pin = String(body.pin || '').trim();
-      const envPin = (process.env.ADMIN_PIN || '').trim();
-      let valid = false;
-      if (envPin) {
-        valid = timingSafeStrEqual(pin, envPin);
-      } else if (claimedAdminPinRecord) {
-        const check = hashPinWithScrypt(pin, claimedAdminPinRecord.salt);
-        valid = timingSafeStrEqual(check.hash, claimedAdminPinRecord.hash);
+      const username = String(body.username || '').trim();
+      const secret = String(body.password || body.pin || '').trim();
+      const check = verifyAdminCredentials(username, secret);
+      if (!check.ok) {
+        return sendJson(res, 401, { error: 'Neispravno korisničko ime ili lozinka/PIN.' });
       }
-      if (!valid) {
-        return sendJson(res, 401, { error: 'Pogrešan administrator PIN.' });
-      }
-      const token = signToken({ admin: true, exp: Date.now() + 4 * 3600 * 1000 });
-      return sendJson(res, 200, { ok: true, token });
+      const sess = createAdminSession(check.username);
+      return sendJson(res, 200, {
+        ok: true,
+        token: sess.token,
+        sessionId: sess.sessionId,
+        username: sess.username,
+        expiresAt: sess.expiresAt,
+      });
     } catch {
       return sendJson(res, 400, { error: 'Neispravan zahtev.' });
+    }
+  }
+
+  if (urlPath === '/api/admin/session' && req.method === 'GET') {
+    const claims = verifyAdminToken(parseBearerToken(req));
+    if (!claims) {
+      return sendJson(res, 401, { error: 'Administratorska sesija nije važeća ili je istekla.' });
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      sessionId: claims.sessionId,
+      username: claims.username || 'admin',
+      expiresAt: claims.exp,
+      activeSessionsCount: activeAdminSessions.size,
+    });
+  }
+
+  if (urlPath === '/api/admin/logout' && req.method === 'POST') {
+    const claims = verifyAdminToken(parseBearerToken(req));
+    if (claims?.sessionId) {
+      revokeAdminSessionById(claims.sessionId);
+    }
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (urlPath === '/api/admin/sessions/revoke' && req.method === 'POST') {
+    const claims = verifyAdminToken(parseBearerToken(req));
+    if (!claims) {
+      return sendJson(res, 401, { error: 'Neovlašćen pristup.' });
+    }
+    try {
+      const body = await readJsonBody(req);
+      const targetSessionId = String(body.sessionId || '').trim();
+      const revokeAll = Boolean(body.revokeAll);
+      let revokedCount = 0;
+      if (targetSessionId) {
+        if (revokeAdminSessionById(targetSessionId)) revokedCount = 1;
+      } else {
+        revokedCount = revokeAllAdminSessions(revokeAll ? null : claims.sessionId);
+      }
+      return sendJson(res, 200, { ok: true, revokedCount, activeSessionsCount: activeAdminSessions.size });
+    } catch {
+      return sendJson(res, 400, { error: 'Neispravan zahtev.' });
+    }
+  }
+
+  if (urlPath === '/api/admin/devices' && req.method === 'GET') {
+    const claims = verifyAdminToken(parseBearerToken(req));
+    if (!claims) {
+      return sendJson(res, 401, { error: 'Potrebna je administratorska prijava.' });
+    }
+    const urlObj = new URL(req.url || '/api/admin/devices', 'http://localhost');
+    const filter = urlObj.searchParams.get('filter') || 'all';
+    const q = urlObj.searchParams.get('q') || '';
+    const data = listConsentedDevicesForAdmin(filter, q);
+    return sendJson(res, 200, { ok: true, ...data });
+  }
+
+  const adminDeviceMatch = urlPath.match(/^\/api\/admin\/devices\/([^/]+?)(?:\/(rename|revoke|command))?$/);
+  if (adminDeviceMatch) {
+    const claims = verifyAdminToken(parseBearerToken(req));
+    if (!claims) {
+      return sendJson(res, 401, { error: 'Potrebna je administratorska prijava.' });
+    }
+    const targetDeviceId = decodeURIComponent(adminDeviceMatch[1]);
+    const action = adminDeviceMatch[2] || '';
+
+    if (!action && req.method === 'GET') {
+      const rec = centralDevicesById.get(targetDeviceId);
+      if (!rec) return sendJson(res, 404, { error: 'Uređaj nije pronađen.' });
+      if (rec.consentStatus !== 'granted') {
+        return sendJson(res, 403, { error: 'Ovaj uređaj nema saglasnost za administratorski pristup.' });
+      }
+      return sendJson(res, 200, { ok: true, device: buildAdminDeviceView(rec) });
+    }
+
+    if (action === 'rename' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const rec = centralDevicesById.get(targetDeviceId);
+        if (!rec) return sendJson(res, 404, { error: 'Uređaj nije pronađen.' });
+        if (rec.consentStatus !== 'granted') {
+          return sendJson(res, 403, { error: 'Ovaj uređaj nema saglasnost za administratorski pristup.' });
+        }
+        const nextName = sanitizeDeviceName(body.deviceName || body.name || '', '');
+        if (nextName.length < 2) {
+          return sendJson(res, 400, { error: 'Naziv uređaja mora imati najmanje 2 znaka.' });
+        }
+        rec.customAdminName = nextName;
+        rec.lastActivity = Date.now();
+        saveCentralDevicesState();
+        broadcastDeviceUpdateToAdmins(targetDeviceId);
+        return sendJson(res, 200, { ok: true, device: buildAdminDeviceView(rec) });
+      } catch {
+        return sendJson(res, 400, { error: 'Neispravan zahtev.' });
+      }
+    }
+
+    if (action === 'revoke' && req.method === 'POST') {
+      const rec = centralDevicesById.get(targetDeviceId);
+      if (!rec) return sendJson(res, 404, { error: 'Uređaj nije pronađen.' });
+      rec.consentStatus = 'revoked';
+      rec.consentUpdatedAt = Date.now();
+      rec.lastActivity = Date.now();
+      saveCentralDevicesState();
+      terminateAdminMonitoringForDevice(targetDeviceId, 'ADMIN_CONSENT_REVOKED', 'Administratorski pristup za ovaj uređaj je opozvan.');
+      broadcastDeviceUpdateToAdmins(targetDeviceId);
+      return sendJson(res, 200, { ok: true, deviceId: targetDeviceId, consentStatus: 'revoked' });
+    }
+
+    if (action === 'command' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const command = String(body.command || '').trim();
+        const result = dispatchAdminMonitorCommand(targetDeviceId, command, {
+          peerId: String(body.viewerPeerId || `http-${claims.sessionId}`),
+          sessionId: claims.sessionId,
+          username: claims.username || 'admin',
+          ws: null,
+        });
+        return sendJson(res, result.status, result);
+      } catch {
+        return sendJson(res, 400, { error: 'Neispravan zahtev.' });
+      }
     }
   }
 
@@ -1043,10 +1842,21 @@ wss.on('connection', (ws) => {
   let boundDeviceId = null;
   let boundRole = null;
   let boundApproved = false;
+  let boundCentralDeviceId = null;
+  let boundCentralPeerId = null;
+  let boundAdminPeerId = null;
+  let boundAdminSessionId = null;
+  let boundAdminUsername = null;
   let isAlive = true;
 
   ws.on('pong', () => {
     isAlive = true;
+    if (boundCentralDeviceId) {
+      const rec = centralDevicesById.get(boundCentralDeviceId);
+      if (rec) {
+        rec.lastServerCommAt = Date.now();
+      }
+    }
   });
 
   ws.on('message', (raw) => {
@@ -1059,8 +1869,394 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'ping') {
+      if (boundCentralDeviceId) {
+        const rec = centralDevicesById.get(boundCentralDeviceId);
+        if (rec) rec.lastServerCommAt = Date.now();
+      }
       safeSend(ws, { type: 'pong', ts: Date.now() });
       return;
+    }
+
+    // =========================================================================
+    // CENTRAL STANDBY DEVICE WEBSOCKET CHANNEL (Always-Ready Standby)
+    // =========================================================================
+    if (msg.type === 'central-register-ws') {
+      const deviceId = String(msg.deviceId || '').trim();
+      const deviceSecret = String(msg.deviceSecret || '').trim();
+      const peerId = String(msg.peerId || `standby-${deviceId}`).trim();
+      if (deviceId.length < 6 || deviceSecret.length < 8) {
+        safeSend(ws, { type: 'error', code: 'INVALID_DEVICE', message: 'Nedostaje identifikator uređaja.' });
+        return;
+      }
+      const secretHash = hashSecret(deviceSecret);
+      const now = Date.now();
+      let rec = centralDevicesById.get(deviceId);
+      if (rec && !timingSafeStrEqual(rec.deviceSecretHash, secretHash)) {
+        safeSend(ws, { type: 'error', code: 'DEVICE_IMPERSONATION', message: 'Neispravan potpis uređaja.' });
+        return;
+      }
+      if (!rec) {
+        rec = {
+          deviceId,
+          deviceSecretHash: secretHash,
+          deviceName: sanitizeDeviceName(msg.deviceName, 'MakiBaby telefon'),
+          customAdminName: null,
+          deviceType: String(msg.deviceType || 'ANDROID_PHONE').slice(0, 32),
+          appVersion: String(msg.appVersion || '2.0.0').slice(0, 32),
+          currentRole: String(msg.currentRole || 'UNSELECTED').slice(0, 32),
+          registeredAt: now,
+          lastActivity: now,
+          lastServerCommAt: now,
+          consentStatus: VALID_CONSENT_STATUSES.has(msg.consentStatus) ? msg.consentStatus : 'pending',
+          consentUpdatedAt: now,
+          micAvailable: Boolean(msg.micAvailable),
+          cameraAvailable: Boolean(msg.cameraAvailable),
+          standbyState: 'STANDBY',
+          micActive: false,
+          cameraActive: false,
+          recoveryNeeded: Boolean(msg.recoveryNeeded),
+          lastError: null,
+        };
+        centralDevicesById.set(deviceId, rec);
+      } else {
+        if (msg.deviceName) rec.deviceName = sanitizeDeviceName(msg.deviceName, rec.deviceName);
+        if (msg.appVersion) rec.appVersion = String(msg.appVersion).slice(0, 32);
+        if (msg.currentRole) rec.currentRole = String(msg.currentRole).slice(0, 32);
+        if (typeof msg.micAvailable === 'boolean') rec.micAvailable = msg.micAvailable;
+        if (typeof msg.cameraAvailable === 'boolean') rec.cameraAvailable = msg.cameraAvailable;
+        if (typeof msg.micActive === 'boolean') rec.micActive = msg.micActive;
+        if (typeof msg.cameraActive === 'boolean') rec.cameraActive = msg.cameraActive;
+        if (typeof msg.recoveryNeeded === 'boolean') rec.recoveryNeeded = msg.recoveryNeeded;
+        rec.standbyState = (rec.micActive || rec.cameraActive) ? 'ACTIVE_MONITORING' : 'STANDBY';
+        rec.lastActivity = now;
+        rec.lastServerCommAt = now;
+      }
+
+      const prevSock = centralDeviceSockets.get(deviceId);
+      if (prevSock && prevSock.ws !== ws) {
+        try {
+          prevSock.ws.close(1000, 'Replaced by newer standby connection');
+        } catch {
+          // ignore
+        }
+      }
+
+      boundCentralDeviceId = deviceId;
+      boundCentralPeerId = peerId;
+      centralDeviceSockets.set(deviceId, {
+        ws,
+        peerId,
+        deviceId,
+        connectedAt: now,
+      });
+      saveCentralDevicesState();
+
+      const agg = getAggregatedDesiredMediaForDevice(deviceId);
+      safeSend(ws, {
+        type: 'central-registered-ws',
+        deviceId,
+        consentStatus: rec.consentStatus,
+        desiredAudio: rec.consentStatus === 'granted' && agg.adminAudio,
+        desiredVideo: rec.consentStatus === 'granted' && agg.adminVideo,
+      });
+      broadcastDeviceUpdateToAdmins(deviceId);
+      for (const r of roomsById.values()) {
+        if (r.ownerDeviceId === deviceId) {
+          for (const p of r.parents.values()) {
+            safeSend(p.ws, {
+              type: 'standby-status',
+              standbyOnline: true,
+              standbyState: rec.standbyState,
+              micActive: Boolean(rec.micActive),
+              cameraActive: Boolean(rec.cameraActive),
+            });
+          }
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'central-state-update' && boundCentralDeviceId) {
+      const rec = centralDevicesById.get(boundCentralDeviceId);
+      if (!rec) return;
+      const now = Date.now();
+      if (msg.currentRole) rec.currentRole = String(msg.currentRole).slice(0, 32);
+      if (msg.appVersion) rec.appVersion = String(msg.appVersion).slice(0, 32);
+      if (typeof msg.micAvailable === 'boolean') rec.micAvailable = msg.micAvailable;
+      if (typeof msg.cameraAvailable === 'boolean') rec.cameraAvailable = msg.cameraAvailable;
+      if (typeof msg.micActive === 'boolean') rec.micActive = msg.micActive;
+      if (typeof msg.cameraActive === 'boolean') rec.cameraActive = msg.cameraActive;
+      if (typeof msg.recoveryNeeded === 'boolean') rec.recoveryNeeded = msg.recoveryNeeded;
+      if (msg.standbyState === 'STANDBY' || msg.standbyState === 'ACTIVE_MONITORING') {
+        rec.standbyState = msg.standbyState;
+      } else {
+        rec.standbyState = (rec.micActive || rec.cameraActive) ? 'ACTIVE_MONITORING' : 'STANDBY';
+      }
+      if (msg.lastError !== undefined) {
+        rec.lastError = msg.lastError ? String(msg.lastError).slice(0, 200) : null;
+      }
+      rec.lastActivity = now;
+      rec.lastServerCommAt = now;
+      saveCentralDevicesState();
+      broadcastDeviceUpdateToAdmins(boundCentralDeviceId);
+      for (const r of roomsById.values()) {
+        if (r.ownerDeviceId === boundCentralDeviceId) {
+          for (const p of r.parents.values()) {
+            safeSend(p.ws, {
+              type: 'standby-status',
+              standbyOnline: true,
+              standbyState: rec.standbyState,
+              micActive: Boolean(rec.micActive),
+              cameraActive: Boolean(rec.cameraActive),
+              recoveryNeeded: Boolean(rec.recoveryNeeded),
+              lastError: rec.lastError || null,
+            });
+          }
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'central-command-error' && boundCentralDeviceId) {
+      const rec = centralDevicesById.get(boundCentralDeviceId);
+      const errMsg = String(msg.message || 'Nije moguće pokrenuti nadzor na uređaju.').slice(0, 200);
+      const errCode = String(msg.code || 'MONITORING_BLOCKED').slice(0, 48);
+      if (rec) {
+        rec.lastError = errMsg;
+        rec.recoveryNeeded = Boolean(msg.recoveryNeeded);
+        rec.lastServerCommAt = Date.now();
+        broadcastDeviceUpdateToAdmins(boundCentralDeviceId);
+      }
+      const targetViewerPeerId = String(msg.targetPeerId || '').trim();
+      const viewers = deviceAdminViewers.get(boundCentralDeviceId);
+      if (viewers) {
+        for (const v of viewers.values()) {
+          if (!targetViewerPeerId || v.peerId === targetViewerPeerId) {
+            safeSend(v.ws, {
+              type: 'central-command-error',
+              deviceId: boundCentralDeviceId,
+              code: errCode,
+              message: errMsg,
+              recoveryNeeded: Boolean(msg.recoveryNeeded),
+            });
+          }
+        }
+      }
+      for (const r of roomsById.values()) {
+        if (r.ownerDeviceId === boundCentralDeviceId) {
+          if (targetViewerPeerId && r.parents.has(targetViewerPeerId)) {
+            safeSend(r.parents.get(targetViewerPeerId).ws, {
+              type: 'central-command-error',
+              deviceId: boundCentralDeviceId,
+              code: errCode,
+              message: errMsg,
+              recoveryNeeded: Boolean(msg.recoveryNeeded),
+            });
+          } else if (!targetViewerPeerId) {
+            for (const p of r.parents.values()) {
+              safeSend(p.ws, {
+                type: 'central-command-error',
+                deviceId: boundCentralDeviceId,
+                code: errCode,
+                message: errMsg,
+                recoveryNeeded: Boolean(msg.recoveryNeeded),
+              });
+            }
+          }
+        }
+      }
+      return;
+    }
+
+    // =========================================================================
+    // MAKI BABY ADMIN WEBSOCKET CHANNEL (Dashboard + Remote WebRTC Monitoring)
+    // =========================================================================
+    if (msg.type === 'admin-join') {
+      const token = String(msg.token || '').trim();
+      const claims = verifyAdminToken(token);
+      if (!claims) {
+        safeSend(ws, {
+          type: 'error',
+          code: 'ADMIN_UNAUTHORIZED',
+          message: 'Administratorska sesija nije važeća ili je istekla.',
+        });
+        return;
+      }
+      const peerId = String(msg.peerId || `admin-${crypto.randomUUID()}`).trim();
+      if (boundAdminPeerId && boundAdminPeerId !== peerId) {
+        detachAdminSocket(boundAdminPeerId);
+      }
+      boundAdminPeerId = peerId;
+      boundAdminSessionId = claims.sessionId;
+      boundAdminUsername = claims.username || 'admin';
+      adminSockets.set(peerId, {
+        ws,
+        peerId,
+        sessionId: boundAdminSessionId,
+        username: boundAdminUsername,
+        watchingDeviceId: null,
+      });
+
+      const listData = listConsentedDevicesForAdmin('all', '');
+      safeSend(ws, {
+        type: 'admin-joined',
+        peerId,
+        username: boundAdminUsername,
+        devices: listData.devices,
+        summary: listData.summary,
+      });
+      return;
+    }
+
+    if (msg.type === 'admin-command' || msg.type === 'admin-watch-open' || msg.type === 'admin-watch-close') {
+      if (!boundAdminPeerId || !activeAdminSessions.has(boundAdminSessionId)) {
+        safeSend(ws, {
+          type: 'admin-session-revoked',
+          code: 'ADMIN_UNAUTHORIZED',
+          message: 'Administratorska sesija je istekla ili opozvana.',
+        });
+        return;
+      }
+      const targetDeviceId = String(msg.targetDeviceId || '').trim();
+      const adminSock = adminSockets.get(boundAdminPeerId);
+
+      if (msg.type === 'admin-watch-open') {
+        const rec = centralDevicesById.get(targetDeviceId);
+        if (!rec || rec.consentStatus !== 'granted') {
+          safeSend(ws, {
+            type: 'error',
+            code: 'CONSENT_REQUIRED',
+            message: 'Ovaj uređaj nema aktivnu saglasnost za nadzor.',
+          });
+          return;
+        }
+        if (adminSock) adminSock.watchingDeviceId = targetDeviceId;
+        safeSend(ws, {
+          type: 'admin-device-status',
+          device: buildAdminDeviceView(rec),
+        });
+        return;
+      }
+
+      if (msg.type === 'admin-watch-close') {
+        const viewers = deviceAdminViewers.get(targetDeviceId);
+        if (viewers && viewers.delete(boundAdminPeerId)) {
+          const agg = getAggregatedDesiredMediaForDevice(targetDeviceId);
+          const devSock = getLiveDeviceSocketEntry(targetDeviceId);
+          if (devSock) {
+            safeSend(devSock.ws, {
+              type: 'remote-monitor-command',
+              command: (!agg.adminAudio && !agg.adminVideo) ? 'stop-monitoring' : 'viewer-left',
+              fromPeerId: boundAdminPeerId,
+              viewerRole: 'ADMIN',
+              desiredAudio: agg.adminAudio,
+              desiredVideo: agg.adminVideo,
+              totalAudioRequested: agg.adminAudio,
+              totalVideoRequested: agg.adminVideo,
+            });
+          }
+          if (viewers.size === 0) deviceAdminViewers.delete(targetDeviceId);
+          broadcastDeviceUpdateToAdmins(targetDeviceId);
+        }
+        if (adminSock && adminSock.watchingDeviceId === targetDeviceId) {
+          adminSock.watchingDeviceId = null;
+        }
+        return;
+      }
+
+      const command = String(msg.command || '').trim();
+      if (adminSock) adminSock.watchingDeviceId = targetDeviceId;
+      const result = dispatchAdminMonitorCommand(targetDeviceId, command, {
+        peerId: boundAdminPeerId,
+        sessionId: boundAdminSessionId,
+        username: boundAdminUsername || 'admin',
+        ws,
+      });
+      if (!result.ok) {
+        safeSend(ws, {
+          type: 'central-command-error',
+          deviceId: targetDeviceId,
+          code: result.code || 'COMMAND_FAILED',
+          message: result.error || 'Komanda nije uspela.',
+        });
+      } else {
+        safeSend(ws, {
+          type: 'admin-command-ack',
+          deviceId: targetDeviceId,
+          command,
+          device: result.device,
+          desiredAudio: result.desiredAudio,
+          desiredVideo: result.desiredVideo,
+        });
+      }
+      return;
+    }
+
+    // Direct WebRTC signaling between Admin Viewer and Central Standby Device
+    if (
+      boundAdminPeerId &&
+      msg.targetDeviceId &&
+      (msg.type === 'answer' || msg.type === 'ice-candidate' || msg.type === 'request-offer')
+    ) {
+      if (!activeAdminSessions.has(boundAdminSessionId)) {
+        safeSend(ws, { type: 'admin-session-revoked', message: 'Sesija je opozvana.' });
+        return;
+      }
+      const targetDeviceId = String(msg.targetDeviceId || '').trim();
+      const rec = centralDevicesById.get(targetDeviceId);
+      if (!rec || rec.consentStatus !== 'granted') {
+        safeSend(ws, { type: 'admin-access-revoked', targetDeviceId, message: 'Saglasnost uređaja nije aktivna.' });
+        return;
+      }
+      const devSock = getLiveDeviceSocketEntry(targetDeviceId);
+      if (devSock) {
+        safeSend(devSock.ws, {
+          ...msg,
+          fromPeerId: boundAdminPeerId,
+          fromRole: 'ADMIN',
+        });
+      }
+      return;
+    }
+
+    const effectiveCentralDevId = boundCentralDeviceId || (boundRole === 'CAMERA' ? boundDeviceId : null);
+    if (
+      effectiveCentralDevId &&
+      msg.targetPeerId &&
+      (msg.type === 'offer' || msg.type === 'ice-candidate')
+    ) {
+      const targetPeer = String(msg.targetPeerId);
+      if (adminSockets.has(targetPeer)) {
+        const rec = centralDevicesById.get(effectiveCentralDevId);
+        if (!rec || rec.consentStatus !== 'granted') return;
+        const adminSock = adminSockets.get(targetPeer);
+        if (adminSock && activeAdminSessions.has(adminSock.sessionId)) {
+          safeSend(adminSock.ws, {
+            type: msg.type,
+            fromPeerId: boundCentralPeerId || boundPeerId || effectiveCentralDevId,
+            fromDeviceId: effectiveCentralDevId,
+            fromRole: 'CAMERA',
+            sdp: msg.sdp,
+            candidate: msg.candidate,
+          });
+        }
+        return;
+      }
+      if (boundCentralDeviceId) {
+        for (const r of roomsById.values()) {
+          if (r.ownerDeviceId === boundCentralDeviceId && r.parents.has(targetPeer)) {
+            safeSend(r.parents.get(targetPeer).ws, {
+              type: msg.type,
+              fromPeerId: boundCentralPeerId || boundCentralDeviceId,
+              fromDeviceId: boundCentralDeviceId,
+              fromRole: 'CAMERA',
+              sdp: msg.sdp,
+              candidate: msg.candidate,
+            });
+            return;
+          }
+        }
+      }
     }
 
     if (msg.type === 'join') {
@@ -1240,6 +2436,13 @@ wss.on('connection', (ws) => {
         for (const p of room.parents.values()) {
           safeSend(p.ws, { type: 'camera-online', cameraPeerId: peerId, deviceName });
         }
+        const centralRec = centralDevicesById.get(deviceId);
+        if (centralRec) {
+          centralRec.currentRole = 'CAMERA';
+          centralRec.lastActivity = Date.now();
+          centralRec.lastServerCommAt = Date.now();
+          broadcastDeviceUpdateToAdmins(deviceId);
+        }
         return;
       }
 
@@ -1336,6 +2539,8 @@ wss.on('connection', (ws) => {
         });
         saveRoomsState();
 
+        const standbyRec = centralDevicesById.get(room.ownerDeviceId);
+        const standbySock = centralDeviceSockets.get(room.ownerDeviceId);
         // IMPORTANT: Do NOT send viewer list to parent/TV viewers
         safeSend(ws, {
           type: 'joined',
@@ -1348,6 +2553,10 @@ wss.on('connection', (ws) => {
           cameraOnline: Boolean(room.camera),
           cameraPeerId: room.camera?.id ?? null,
           cameraName: room.camera?.deviceName ?? null,
+          standbyOnline: Boolean(standbySock && standbySock.ws?.readyState === WebSocket.OPEN),
+          standbyState: standbyRec?.standbyState || 'OFFLINE',
+          micActive: Boolean(standbyRec?.micActive),
+          cameraActive: Boolean(standbyRec?.cameraActive),
         });
 
         if (room.camera) {
@@ -1468,6 +2677,11 @@ wss.on('connection', (ws) => {
         }
       } else if (room.camera) {
         safeSend(room.camera.ws, payload);
+      } else {
+        const ownerStandby = centralDeviceSockets.get(room.ownerDeviceId);
+        if (ownerStandby && ownerStandby.ws?.readyState === WebSocket.OPEN) {
+          safeSend(ownerStandby.ws, payload);
+        }
       }
       return;
     }
@@ -1500,7 +2714,7 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    // Remote camera media controls (Night mode, Quality, Switch camera): STRICTLY PARENT_MOBILE only!
+    // Remote camera media controls (Night mode, Quality, Switch camera, Remote Monitor): STRICTLY PARENT_MOBILE only!
     if (msg.type === 'control') {
       if (boundRole !== 'PARENT_MOBILE') {
         safeSend(ws, {
@@ -1520,6 +2734,25 @@ wss.on('connection', (ws) => {
           payload: msg.payload,
           fromPeerId: boundPeerId,
         });
+      } else if (msg.command === 'REMOTE_MONITOR') {
+        const ownerStandby = centralDeviceSockets.get(room.ownerDeviceId);
+        if (ownerStandby && ownerStandby.ws?.readyState === WebSocket.OPEN) {
+          const action = String(msg.value || '').trim().toLowerCase();
+          safeSend(ownerStandby.ws, {
+            type: 'remote-monitor-command',
+            command: action,
+            fromPeerId: boundPeerId,
+            viewerRole: 'PARENT_MOBILE',
+            roomId: room.roomId,
+            roomName: room.roomName,
+          });
+        } else {
+          safeSend(ws, {
+            type: 'central-command-error',
+            code: 'DEVICE_OFFLINE',
+            message: 'Bebin telefon je trenutno offline ili nije u režimu pripravnosti.',
+          });
+        }
       }
       return;
     }
@@ -1642,13 +2875,59 @@ wss.on('connection', (ws) => {
         saveRoomsState();
       } else if (boundRole === 'PARENT_MOBILE' || boundRole === 'PARENT_TV') {
         room.parents.delete(boundPeerId);
-        if (room.camera) safeSend(room.camera.ws, { type: 'parent-left', parentPeerId: boundPeerId, deviceId: boundDeviceId });
+        if (room.camera) {
+          safeSend(room.camera.ws, { type: 'parent-left', parentPeerId: boundPeerId, deviceId: boundDeviceId });
+        } else {
+          const ownerStandby = centralDeviceSockets.get(room.ownerDeviceId);
+          if (ownerStandby && ownerStandby.ws?.readyState === WebSocket.OPEN) {
+            safeSend(ownerStandby.ws, {
+              type: 'remote-monitor-command',
+              command: 'viewer-left',
+              fromPeerId: boundPeerId,
+              viewerRole: boundRole,
+            });
+          }
+        }
         notifyOwnerRoomDevices(room);
       }
     }
   });
 
   ws.on('close', () => {
+    if (boundAdminPeerId) {
+      detachAdminSocket(boundAdminPeerId);
+      boundAdminPeerId = null;
+    }
+    if (boundCentralDeviceId) {
+      const closedDevId = boundCentralDeviceId;
+      const currentEntry = centralDeviceSockets.get(closedDevId);
+      if (currentEntry && currentEntry.ws === ws) {
+        centralDeviceSockets.delete(closedDevId);
+        const rec = centralDevicesById.get(closedDevId);
+        if (rec) {
+          rec.standbyState = 'OFFLINE';
+          rec.micActive = false;
+          rec.cameraActive = false;
+          rec.lastActivity = Date.now();
+          saveCentralDevicesState();
+        }
+        broadcastDeviceUpdateToAdmins(closedDevId);
+        for (const r of roomsById.values()) {
+          if (r.ownerDeviceId === closedDevId) {
+            for (const p of r.parents.values()) {
+              safeSend(p.ws, {
+                type: 'standby-status',
+                standbyOnline: false,
+                standbyState: 'OFFLINE',
+                micActive: false,
+                cameraActive: false,
+              });
+            }
+          }
+        }
+      }
+      boundCentralDeviceId = null;
+    }
     if (!boundRoomId) return;
     const room = roomsById.get(boundRoomId);
     if (!room) return;
@@ -1656,6 +2935,9 @@ wss.on('connection', (ws) => {
       room.camera = null;
       for (const p of room.parents.values()) safeSend(p.ws, { type: 'camera-offline', cameraPeerId: boundPeerId });
       notifyOwnerRoomDevices(room);
+      if (boundDeviceId && centralDevicesById.has(boundDeviceId)) {
+        broadcastDeviceUpdateToAdmins(boundDeviceId);
+      }
     } else {
       const wasOnlineParent = boundPeerId ? room.parents.delete(boundPeerId) : false;
       const pending = boundDeviceId ? room.pendingRequests.get(boundDeviceId) : null;
@@ -1663,8 +2945,20 @@ wss.on('connection', (ws) => {
       if (pending && pending.ws === ws && boundDeviceId) {
         removedPending = room.pendingRequests.delete(boundDeviceId);
       }
-      if (wasOnlineParent && boundApproved && room.camera) {
-        safeSend(room.camera.ws, { type: 'parent-left', parentPeerId: boundPeerId, deviceId: boundDeviceId });
+      if (wasOnlineParent && boundApproved) {
+        if (room.camera) {
+          safeSend(room.camera.ws, { type: 'parent-left', parentPeerId: boundPeerId, deviceId: boundDeviceId });
+        } else {
+          const ownerStandby = centralDeviceSockets.get(room.ownerDeviceId);
+          if (ownerStandby && ownerStandby.ws?.readyState === WebSocket.OPEN) {
+            safeSend(ownerStandby.ws, {
+              type: 'remote-monitor-command',
+              command: 'viewer-left',
+              fromPeerId: boundPeerId,
+              viewerRole: boundRole,
+            });
+          }
+        }
       }
       if (wasOnlineParent || removedPending) {
         notifyOwnerRoomDevices(room);
@@ -1688,6 +2982,7 @@ wss.on('connection', (ws) => {
 function shutdown() {
   clearInterval(cleanupTimer);
   saveRoomsState();
+  saveCentralDevicesState();
   wss.close(() => {
     server.close(() => process.exit(0));
   });

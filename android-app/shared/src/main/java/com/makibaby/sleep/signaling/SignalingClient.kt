@@ -31,12 +31,13 @@ enum class SignalingStatus {
 }
 
 class SignalingClient(
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    pingIntervalSeconds: Long = 20L
 ) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(35, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        .pingInterval(pingIntervalSeconds.coerceIn(15L, 60L), TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -46,6 +47,7 @@ class SignalingClient(
     private var attemptCount = 0
     private var hasEverConnected = false
     private var outageNotifiedThisDisconnect = false
+    private var keepSlowBackoffForever = false
 
     private var currentUrl: String = ""
     private var joinPayload: JSONObject? = null
@@ -78,14 +80,7 @@ class SignalingClient(
         deviceType: String = if (isTv) "ANDROID_TV" else if (role == DeviceRole.CAMERA) "CAMERA_DEVICE" else "ANDROID_PHONE"
     ) {
         if (signalingUrl.isBlank()) return
-        reconnectJob?.cancel()
-        manualDisconnect = false
-        attemptCount = 0
-        hasEverConnected = false
-        outageNotifiedThisDisconnect = false
-        _reconnectAttempt.value = 0
-        _lastErrorMessage.value = null
-        currentUrl = signalingUrl
+        resetConnectionState(signalingUrl, continuousBackoff = false)
         joinPayload = JSONObject().apply {
             put("type", "join")
             if (roomId.isNotBlank()) put("roomId", roomId)
@@ -101,10 +96,83 @@ class SignalingClient(
         openSocket()
     }
 
+    fun connectCentralStandby(
+        signalingUrl: String,
+        peerId: String,
+        deviceId: String,
+        deviceSecret: String,
+        deviceName: String,
+        appVersion: String,
+        currentRole: String,
+        consentStatus: String,
+        micAvailable: Boolean,
+        cameraAvailable: Boolean
+    ) {
+        if (signalingUrl.isBlank()) return
+        resetConnectionState(signalingUrl, continuousBackoff = true)
+        joinPayload = JSONObject().apply {
+            put("type", "central-register-ws")
+            put("peerId", peerId)
+            put("deviceId", deviceId)
+            put("deviceSecret", deviceSecret)
+            put("deviceName", deviceName)
+            put("deviceType", "ANDROID_PHONE")
+            put("appVersion", appVersion)
+            put("currentRole", currentRole)
+            put("consentStatus", consentStatus)
+            put("micAvailable", micAvailable)
+            put("cameraAvailable", cameraAvailable)
+        }
+        openSocket()
+    }
+
+    fun connectAdmin(
+        signalingUrl: String,
+        token: String,
+        peerId: String
+    ) {
+        if (signalingUrl.isBlank() || token.isBlank()) return
+        resetConnectionState(signalingUrl, continuousBackoff = true)
+        joinPayload = JSONObject().apply {
+            put("type", "admin-join")
+            put("token", token)
+            put("peerId", peerId)
+        }
+        openSocket()
+    }
+
+    private fun resetConnectionState(signalingUrl: String, continuousBackoff: Boolean) {
+        reconnectJob?.cancel()
+        manualDisconnect = false
+        attemptCount = 0
+        hasEverConnected = false
+        outageNotifiedThisDisconnect = false
+        keepSlowBackoffForever = continuousBackoff
+        _reconnectAttempt.value = 0
+        _lastErrorMessage.value = null
+        currentUrl = signalingUrl
+    }
+
     fun updateJoinRoomName(roomId: String, roomName: String) {
         joinPayload?.let { payload ->
             if (roomId.isNotBlank()) payload.put("roomId", roomId)
             payload.put("roomName", roomName)
+        }
+    }
+
+    fun updateCentralStandbyPayload(
+        currentRole: String,
+        consentStatus: String,
+        micAvailable: Boolean,
+        cameraAvailable: Boolean
+    ) {
+        joinPayload?.let { payload ->
+            if (payload.optString("type") == "central-register-ws") {
+                payload.put("currentRole", currentRole)
+                payload.put("consentStatus", consentStatus)
+                payload.put("micAvailable", micAvailable)
+                payload.put("cameraAvailable", cameraAvailable)
+            }
         }
     }
 
@@ -186,6 +254,16 @@ class SignalingClient(
                         )
                         return
                     }
+                    4008 -> {
+                        manualDisconnect = true
+                        _status.value = SignalingStatus.DISCONNECTED
+                        _events.tryEmit(
+                            JSONObject()
+                                .put("type", "admin-session-revoked")
+                                .put("message", "Administratorska sesija je opozvana ili je istekla.")
+                        )
+                        return
+                    }
                 }
                 if (!manualDisconnect) scheduleReconnect(serverUnavailable = false, reason = null)
                 else _status.value = SignalingStatus.DISCONNECTED
@@ -230,8 +308,6 @@ class SignalingClient(
             attemptCount++
             _reconnectAttempt.value = attemptCount
 
-            // Posle 8 brzih/srednjih pokušaja (~95s), prelazimo u CONNECTION_LOST / SERVER_UNAVAILABLE
-            // sa retkim proverama kako ne bismo trošili bateriju u beskonačnoj petlji.
             if (attemptCount > 8) {
                 _status.value = if (serverUnavailable) {
                     SignalingStatus.SERVER_UNAVAILABLE
@@ -247,8 +323,11 @@ class SignalingClient(
                             .put("message", reason ?: "Veza je prekinuta.")
                     )
                 }
-                // Najviše 3 spora pokušaja na svakih 45s (za slučaj da se Render server probudi)
-                if (attemptCount <= 11 && !manualDisconnect) {
+                if (keepSlowBackoffForever && !manualDisconnect) {
+                    val slowDelayMs = if (attemptCount <= 12) 60_000L else 120_000L
+                    delay(slowDelayMs)
+                    if (!manualDisconnect) openSocket()
+                } else if (attemptCount <= 11 && !manualDisconnect) {
                     delay(45_000L)
                     if (!manualDisconnect) openSocket()
                 }

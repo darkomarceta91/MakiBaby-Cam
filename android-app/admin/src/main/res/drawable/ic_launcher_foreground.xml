@@ -1,0 +1,20 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Shield silhouette -->
+    <path
+        android:fillColor="#1E3A6E"
+        android:strokeColor="#9AC2FF"
+        android:strokeWidth="2.5"
+        android:pathData="M54,23 L78,32 L78,52 C78,68 67,80 54,86 C41,80 30,68 30,52 L30,32 Z" />
+    <!-- Gold crescent moon inside shield -->
+    <path
+        android:fillColor="#FDE68A"
+        android:pathData="M57,38 C49,38 43,44 43,52 C43,60 49,66 57,66 C59,66 61,65.5 63,64.5 C57.5,64 53,58.5 53,52 C53,45.5 57.5,40 63,39.5 C61,38.5 59,38 57,38 Z" />
+    <!-- Accent star -->
+    <path
+        android:fillColor="#9AC2FF"
+        android:pathData="M65,45 L66.5,48.5 L70,50 L66.5,51.5 L65,55 L63.5,51.5 L60,50 L63.5,48.5 Z" />
+</vector>

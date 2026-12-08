@@ -175,6 +175,21 @@ class ParentMonitorForegroundService : LifecycleService() {
     private val _userRequestedSpeakerphone = MutableStateFlow(true)
     val userRequestedSpeakerphone = _userRequestedSpeakerphone.asStateFlow()
 
+    private val _standbyOnline = MutableStateFlow(false)
+    val standbyOnline = _standbyOnline.asStateFlow()
+
+    private val _standbyState = MutableStateFlow("OFFLINE")
+    val standbyState = _standbyState.asStateFlow()
+
+    private val _remoteMicActive = MutableStateFlow(false)
+    val remoteMicActive = _remoteMicActive.asStateFlow()
+
+    private val _remoteCameraActive = MutableStateFlow(false)
+    val remoteCameraActive = _remoteCameraActive.asStateFlow()
+
+    private val _remoteCommandError = MutableStateFlow<String?>(null)
+    val remoteCommandError = _remoteCommandError.asStateFlow()
+
     override fun onCreate() {
         super.onCreate()
         store = SecureDeviceStore(this)
@@ -290,6 +305,11 @@ class ParentMonitorForegroundService : LifecycleService() {
             _accessState.value = "connecting"
             _accessMessage.value = null
             _telemetry.value = ParentCameraTelemetry()
+            _standbyOnline.value = false
+            _standbyState.value = "OFFLINE"
+            _remoteMicActive.value = false
+            _remoteCameraActive.value = false
+            _remoteCommandError.value = null
             soundAlertsCount = 0
             motionAlertsCount = 0
             connectionInterruptionsCount = 0
@@ -425,14 +445,26 @@ class ParentMonitorForegroundService : LifecycleService() {
                             signalingClient.updateJoinRoomName(srvRoomId, srvRoomName)
                         }
                         val camOnline = msg.optBoolean("cameraOnline", false)
+                        val standbyOn = msg.optBoolean("standbyOnline", false)
+                        val standbySt = msg.optString("standbyState", if (standbyOn) "STANDBY" else "OFFLINE")
+                        val remMic = msg.optBoolean("micActive", camOnline)
+                        val remCam = msg.optBoolean("cameraActive", camOnline)
                         _telemetry.value = _telemetry.value.copy(cameraOnline = camOnline)
+                        _standbyOnline.value = standbyOn
+                        _standbyState.value = standbySt
+                        _remoteMicActive.value = remMic
+                        _remoteCameraActive.value = remCam
+                        _remoteCommandError.value = null
                         updateNotificationText(
-                            if (camOnline) "Slušanje aktivno · $srvRoomName"
-                            else "Povezano · čeka se kamera u $srvRoomName"
+                            when {
+                                camOnline -> "Slušanje aktivno · $srvRoomName"
+                                standbyOn -> "Pripravnost aktivna · $srvRoomName"
+                                else -> "Povezano · čeka se uređaj u $srvRoomName"
+                            }
                         )
 
                         ensureFreshIceServers(forceRefresh = false)
-                        if (camOnline) {
+                        if (camOnline || remMic || remCam) {
                             signalingClient.send(JSONObject().put("type", "request-offer"))
                         }
                     }
@@ -471,13 +503,49 @@ class ParentMonitorForegroundService : LifecycleService() {
                             _accessMessage.value = msg.optString("message", "Soba nije pronađena.")
                         }
                     }
+                    "standby-status" -> {
+                        val sOnline = msg.optBoolean("standbyOnline", false)
+                        val sState = msg.optString("standbyState", if (sOnline) "STANDBY" else "OFFLINE")
+                        val rMic = msg.optBoolean("micActive", false)
+                        val rCam = msg.optBoolean("cameraActive", false)
+                        _standbyOnline.value = sOnline
+                        _standbyState.value = sState
+                        _remoteMicActive.value = rMic
+                        _remoteCameraActive.value = rCam
+                        msg.optString("lastError", "").takeIf { it.isNotBlank() && it != "null" }?.let {
+                            _remoteCommandError.value = it
+                        } ?: run {
+                            if (rMic || rCam || sState == "STANDBY") _remoteCommandError.value = null
+                        }
+                        if (!rMic && !rCam && !_telemetry.value.cameraOnline) {
+                            webRtcManager.resetPeersForReconnect()
+                        }
+                        if (_accessState.value == "approved") {
+                            updateNotificationText(
+                                when {
+                                    rMic || rCam -> "Daljinski nadzor aktivan · $rname"
+                                    sOnline -> "Pripravnost aktivna · $rname"
+                                    else -> "Kamera u sobi $rname nije dostupna"
+                                }
+                            )
+                        }
+                    }
+                    "central-command-error" -> {
+                        val errMsg = msg.optString("message", "Komanda za daljinski nadzor nije uspela.")
+                        _remoteCommandError.value = errMsg
+                    }
                     "camera-offline" -> {
                         _telemetry.value = _telemetry.value.copy(cameraOnline = false)
-                        webRtcManager.resetPeersForReconnect()
+                        if (!_remoteMicActive.value && !_remoteCameraActive.value) {
+                            webRtcManager.resetPeersForReconnect()
+                        }
                         connectionInterruptionsCount++
                         wasDisconnectedPreviously = true
-                        updateNotificationText("Kamera u sobi $rname nije dostupna")
-                        if (settings.alertCameraDisconnected) {
+                        updateNotificationText(
+                            if (_standbyOnline.value) "Pripravnost aktivna · $rname"
+                            else "Kamera u sobi $rname nije dostupna"
+                        )
+                        if (!_standbyOnline.value && settings.alertCameraDisconnected) {
                             NotificationHelper.postSmartAlert(
                                 context = this@ParentMonitorForegroundService,
                                 settings = settings,
@@ -493,11 +561,14 @@ class ParentMonitorForegroundService : LifecycleService() {
                                 cooldownMs = 15_000L
                             )
                         } else {
-                            logEvent("CAMERA_OFFLINE", "Kamera nije dostupna", "Telefon u sobi je prekinuo vezu.", "WARN")
+                            logEvent("CAMERA_OFFLINE", "Kamera nije dostupna", "Telefon u sobi je zatvorio aktivnu kameru.", "WARN")
                         }
                     }
                     "camera-online" -> {
                         _telemetry.value = _telemetry.value.copy(cameraOnline = true)
+                        _remoteMicActive.value = true
+                        _remoteCameraActive.value = true
+                        _remoteCommandError.value = null
                         _lastConnectedAtMillis.value = System.currentTimeMillis()
                         if (wasDisconnectedPreviously) {
                             wasDisconnectedPreviously = false
@@ -609,6 +680,12 @@ class ParentMonitorForegroundService : LifecycleService() {
                             lastTelemetryAtMillis = System.currentTimeMillis()
                         )
                         _telemetry.value = updated
+                        if (msg.has("micActive")) {
+                            _remoteMicActive.value = msg.optBoolean("micActive", true)
+                        }
+                        if (msg.has("cameraActive")) {
+                            _remoteCameraActive.value = msg.optBoolean("cameraActive", true)
+                        }
 
                         if (bat in 1..settings.lowBatteryThreshold && !charging && !lowBatteryWarnedThisCycle) {
                             lowBatteryWarnedThisCycle = true
@@ -756,6 +833,29 @@ class ParentMonitorForegroundService : LifecycleService() {
             put("command", "LULLABY")
             put("value", cmdObj.toString())
         })
+    }
+
+    fun clearRemoteCommandError() {
+        _remoteCommandError.value = null
+    }
+
+    fun sendRemoteMonitorCommand(command: String) {
+        if (_accessState.value != "approved") return
+        _remoteCommandError.value = null
+        val normalized = command.trim().lowercase()
+        val ok = signalingClient.send(JSONObject().apply {
+            put("type", "control")
+            put("command", "REMOTE_MONITOR")
+            put("value", normalized)
+        })
+        if (!ok) {
+            _remoteCommandError.value = "Veza sa serverom trenutno nije aktivna."
+        } else if (normalized == "stop-monitoring") {
+            webRtcManager.setParentTalkbackActive(false)
+            if (!_telemetry.value.cameraOnline) {
+                webRtcManager.resetPeersForReconnect()
+            }
+        }
     }
 
     fun reconnectNow() {
@@ -991,6 +1091,13 @@ class ParentMonitorForegroundService : LifecycleService() {
         _isMonitoring.value = false
         iceRefreshJob?.cancel()
         webRtcManager.setParentTalkbackActive(false)
+        if (!_telemetry.value.cameraOnline && (_remoteMicActive.value || _remoteCameraActive.value)) {
+            signalingClient.send(JSONObject().apply {
+                put("type", "control")
+                put("command", "REMOTE_MONITOR")
+                put("value", "stop-monitoring")
+            })
+        }
         lifecycleScope.launch {
             finalizeActiveDbSession()
             NotificationHelper.acknowledgeAll(this@ParentMonitorForegroundService)

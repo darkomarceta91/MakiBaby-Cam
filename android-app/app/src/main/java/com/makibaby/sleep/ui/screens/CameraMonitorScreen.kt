@@ -877,7 +877,7 @@ fun CameraMonitorScreen(
                 OutlinedButton(
                     onClick = {
                         nightMode = !nightMode
-                        boundService?.webRtcManager?.nightVisionEnabled = nightMode
+                        boundService?.nightVisionEnabled = nightMode
                     },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(14.dp),

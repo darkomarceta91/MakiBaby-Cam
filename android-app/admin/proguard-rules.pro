@@ -1,0 +1,4 @@
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+-keep class com.makibaby.sleep.data.** { *; }
+-keep class com.makibaby.admin.data.** { *; }
